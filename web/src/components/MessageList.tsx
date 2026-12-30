@@ -1,5 +1,5 @@
-import React from 'react';
-import { FileEdit, Paperclip, Search, Star, Trash2, X } from 'lucide-react';
+import React, { useEffect, useRef } from 'react';
+import { FileEdit, Loader2, Paperclip, Search, Star, Trash2, X } from 'lucide-react';
 import type { ActiveSelection, Draft, MessageSummary } from '../types/mail';
 import { formatListDate, providerLabel } from '../lib/format';
 
@@ -49,6 +49,37 @@ export const MessageList: React.FC<MessageListProps> = ({
 }) => {
   const showDrafts = selection.kind === 'unified' && selection.view === 'unified:drafts';
   const showAccountBadge = selection.kind === 'unified';
+  const hasMore = messages.length < total;
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  // Reset scroll to top when switching folder/view/filter
+  const selectionKey =
+    selection.kind === 'unified' ? `u:${selection.view}` : `f:${selection.folderId}`;
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [selectionKey, filter]);
+
+  // Automatically load next page as user scrolls near the bottom (240px preload margin)
+  useEffect(() => {
+    const root = scrollRef.current;
+    const sentinel = sentinelRef.current;
+    if (!root || !sentinel || !hasMore || loading) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          onLoadMore();
+        }
+      },
+      { root, rootMargin: '0px 0px 240px 0px', threshold: 0.01 }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMore, loading, messages.length, onLoadMore]);
 
   return (
     <section
@@ -127,7 +158,7 @@ export const MessageList: React.FC<MessageListProps> = ({
       </div>
 
       {/* Scrollable Message List */}
-      <div className="flex-1 overflow-y-auto divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+      <div ref={scrollRef} className="flex-1 overflow-y-auto divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
         {/* Local Drafts Section when viewing Unified Drafts */}
         {showDrafts && drafts.length > 0 && (
           <div>
@@ -273,18 +304,29 @@ export const MessageList: React.FC<MessageListProps> = ({
               );
             })}
 
-            {messages.length < total && (
-              <div className="p-3 text-center">
+            {hasMore ? (
+              <div ref={sentinelRef} className="p-3 text-center">
                 <button
                   type="button"
                   onClick={onLoadMore}
                   disabled={loading}
-                  className="px-4 py-1.5 text-xs font-medium rounded-lg border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-lg border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-70"
                   style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}
                 >
-                  {loading ? '加载中…' : `加载更多 (${messages.length}/${total})`}
+                  {loading && <Loader2 size={12} className="animate-spin" />}
+                  <span>
+                    {loading
+                      ? `正在加载更多… (${messages.length}/${total})`
+                      : `加载更多 (${messages.length}/${total})`}
+                  </span>
                 </button>
               </div>
+            ) : (
+              total > 50 && (
+                <div className="py-3 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  已加载全部 {total} 封邮件
+                </div>
+              )
             )}
           </>
         )}

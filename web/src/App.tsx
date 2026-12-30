@@ -84,6 +84,7 @@ export default function App() {
   const [toast, setToast] = useState<{ text: string; kind: 'info' | 'err' } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const loadingMoreRef = useRef(false);
 
   const showToast = useCallback((text: string, kind: 'info' | 'err' = 'info') => {
     setToast({ text, kind });
@@ -210,6 +211,8 @@ export default function App() {
 
   const loadMessages = useCallback(
     async (offset = 0, append = false) => {
+      if (append && loadingMoreRef.current) return;
+      if (append) loadingMoreRef.current = true;
       setListLoading(true);
       try {
         const res = await api.listMessages({
@@ -220,16 +223,27 @@ export default function App() {
           limit: 50,
           offset,
         });
-        setMessages((prev) => (append ? [...prev, ...res.messages] : res.messages));
+        setMessages((prev) => {
+          if (!append) return res.messages;
+          const seen = new Set(prev.map((m) => m.id));
+          const extra = res.messages.filter((m) => !seen.has(m.id));
+          return [...prev, ...extra];
+        });
         setTotalMessages(res.total);
       } catch (err: any) {
         showToast(err.message || '加载邮件列表失败', 'err');
       } finally {
+        if (append) loadingMoreRef.current = false;
         setListLoading(false);
       }
     },
     [selection, debouncedSearch, filter, showToast]
   );
+
+  const handleLoadMoreMessages = useCallback(() => {
+    if (loadingMoreRef.current || listLoading || messages.length >= totalMessages) return;
+    loadMessages(messages.length, true);
+  }, [listLoading, messages.length, totalMessages, loadMessages]);
 
   // Load initial data when authenticated
   useEffect(() => {
@@ -568,7 +582,7 @@ export default function App() {
         onToggleStar={handleToggleStar}
         onOpenDraft={handleOpenDraft}
         onDeleteDraft={handleDeleteDraft}
-        onLoadMore={() => loadMessages(messages.length, true)}
+        onLoadMore={handleLoadMoreMessages}
       />
 
       <ReadingPane
