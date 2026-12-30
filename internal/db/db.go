@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 	db_dir TEXT NOT NULL DEFAULT '',
 	last_sync_at DATETIME,
 	last_error TEXT NOT NULL DEFAULT '',
+	carddav_url TEXT NOT NULL DEFAULT '',
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -173,6 +174,7 @@ CREATE TABLE IF NOT EXISTS contacts (
 	notes TEXT NOT NULL DEFAULT '',
 	group_name TEXT NOT NULL DEFAULT '',
 	source TEXT NOT NULL DEFAULT 'manual',
+	account_id TEXT NOT NULL DEFAULT '',
 	send_count INTEGER NOT NULL DEFAULT 0,
 	last_contacted_at DATETIME,
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -182,8 +184,13 @@ CREATE TABLE IF NOT EXISTS contacts (
 CREATE INDEX IF NOT EXISTS idx_contacts_email ON contacts(email);
 CREATE INDEX IF NOT EXISTS idx_contacts_name ON contacts(name);
 `
-	_, err := s.MasterDB.Exec(schema)
-	return err
+	if _, err := s.MasterDB.Exec(schema); err != nil {
+		return err
+	}
+	// Idempotent schema upgrades for existing master.db files
+	_, _ = s.MasterDB.Exec(`ALTER TABLE accounts ADD COLUMN carddav_url TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.MasterDB.Exec(`ALTER TABLE contacts ADD COLUMN account_id TEXT NOT NULL DEFAULT ''`)
+	return nil
 }
 
 func migrateAccountMetaDB(mdb *sql.DB, acc *Account) error {

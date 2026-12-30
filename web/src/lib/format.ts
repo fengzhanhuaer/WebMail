@@ -68,6 +68,8 @@ export function providerLabel(provider: string): string {
       return 'QQ 邮箱';
     case '163':
       return '163 邮箱';
+    case 'qiye163':
+      return '网易企业邮';
     default:
       return 'IMAP';
   }

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
+  BookUser,
   CheckCircle2,
   Database,
   ExternalLink,
@@ -15,7 +16,7 @@ import {
   Trash2,
   Wifi,
 } from 'lucide-react';
-import type { Account, AccountStatsResponse, SecurityMode } from '../types/mail';
+import type { Account, AccountStatsResponse, Contact, SecurityMode } from '../types/mail';
 import { api } from '../lib/api';
 import { formatBytes, formatFullDate, providerLabel } from '../lib/format';
 import { ModalDialog } from './ModalDialog';
@@ -26,6 +27,7 @@ interface AccountManageModalProps {
   onUpdated: (msg: string) => void;
   onSyncAccount: (accountId: string) => void;
   onOpenOAuthSettings: () => void;
+  onContactsChanged?: (contacts: Contact[]) => void;
 }
 
 const COLOR_PRESETS = ['#0A84FF', '#0078D4', '#EA4335', '#12B7F5', '#D92B2B', '#10B981', '#F59E0B', '#8B5CF6'];
@@ -36,6 +38,7 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
   onUpdated,
   onSyncAccount,
   onOpenOAuthSettings,
+  onContactsChanged,
 }) => {
   const [tab, setTab] = useState<'status' | 'settings' | 'auth'>('status');
   const [stats, setStats] = useState<AccountStatsResponse | null>(null);
@@ -52,6 +55,7 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
   const [smtpHost, setSmtpHost] = useState('');
   const [smtpPort, setSmtpPort] = useState(465);
   const [smtpSecurity, setSmtpSecurity] = useState<SecurityMode>('tls');
+  const [carddavUrl, setCarddavUrl] = useState('');
   const [requiresImapId, setRequiresImapId] = useState(false);
 
   // Auth update state
@@ -60,6 +64,7 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
   // Action states
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [syncingContacts, setSyncingContacts] = useState(false);
   const [clearingImg, setClearingImg] = useState(false);
   const [oauthRedirecting, setOauthRedirecting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -91,6 +96,7 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
     setSmtpHost(account.smtpHost);
     setSmtpPort(account.smtpPort);
     setSmtpSecurity(account.smtpSecurity);
+    setCarddavUrl(account.carddavUrl || '');
     setRequiresImapId(account.requiresImapId);
     setStats(null);
     loadStats(account.id);
@@ -141,6 +147,7 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
         smtpHost: smtpHost.trim(),
         smtpPort: Number(smtpPort),
         smtpSecurity,
+        carddavUrl: carddavUrl.trim(),
         requiresImapId,
       });
       await loadStats(account.id);
@@ -187,6 +194,25 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
     } catch (err: any) {
       setFeedback({ type: 'err', text: err.message || '发起 OAuth 2.0 授权失败' });
       setOauthRedirecting(false);
+    }
+  };
+
+  const handleSyncRemoteContacts = async () => {
+    setSyncingContacts(true);
+    setFeedback(null);
+    try {
+      const res = await api.syncRemoteContacts(account.id);
+      onContactsChanged?.(res.contacts || []);
+      const r = res.results?.[0];
+      if (r && r.ok) {
+        setFeedback({ type: 'ok', text: `远程通讯录${r.message}` });
+      } else {
+        setFeedback({ type: 'err', text: r?.message || '同步远程通讯录失败' });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err.message || '同步远程通讯录失败' });
+    } finally {
+      setSyncingContacts(false);
     }
   };
 
@@ -279,7 +305,17 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={syncingContacts}
+                    onClick={handleSyncRemoteContacts}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50"
+                    style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+                  >
+                    {syncingContacts ? <Loader2 size={12} className="animate-spin" /> : <BookUser size={12} />}
+                    <span>同步通讯录</span>
+                  </button>
                   <button
                     type="button"
                     disabled={testing}
@@ -697,6 +733,19 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
                     <option value="tls">SSL/TLS</option>
                     <option value="starttls">STARTTLS</option>
                   </select>
+                </div>
+
+                <div className="col-span-12 pt-1">
+                  <label className="block mb-1" style={{ color: 'var(--text-secondary)' }}>
+                    CardDAV 远程通讯录地址（可选，留空自动使用 Google/Outlook API 或自动探测 CardDAV）
+                  </label>
+                  <input
+                    value={carddavUrl}
+                    onChange={(e) => setCarddavUrl(e.target.value)}
+                    placeholder="例如：https://contacts.qiye.163.com/、https://contactshz.qiye.163.com/ 或 https://dav.qq.com/"
+                    className="w-full px-2.5 py-2 rounded-lg border"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
+                  />
                 </div>
               </div>
             </div>

@@ -31,6 +31,7 @@ type Account struct {
 	RequiresIMAPID  bool       `json:"requiresImapId"`
 	SyncEnabled     bool       `json:"syncEnabled"`
 	DBDir           string     `json:"dbDir"`
+	CardDAVURL      string     `json:"carddavUrl"`
 	LastSyncAt      *time.Time `json:"lastSyncAt,omitempty"`
 	LastError       string     `json:"lastError"`
 	CreatedAt       time.Time  `json:"createdAt"`
@@ -45,12 +46,12 @@ func (s *Store) CreateAccount(a *Account) error {
 			id, provider, display_name, email, color, auth_method,
 			imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security,
 			username, password_enc, access_token_enc, refresh_token_enc, token_expiry,
-			requires_imap_id, sync_enabled, db_dir, last_error, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			requires_imap_id, sync_enabled, db_dir, carddav_url, last_error, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Provider, a.DisplayName, a.Email, a.Color, a.AuthMethod,
 		a.IMAPHost, a.IMAPPort, a.IMAPSecurity, a.SMTPHost, a.SMTPPort, a.SMTPSecurity,
 		a.Username, a.PasswordEnc, a.AccessTokenEnc, a.RefreshTokenEnc, a.TokenExpiry,
-		boolToInt(a.RequiresIMAPID), boolToInt(a.SyncEnabled), a.DBDir, a.LastError, a.CreatedAt.UTC(),
+		boolToInt(a.RequiresIMAPID), boolToInt(a.SyncEnabled), a.DBDir, a.CardDAVURL, a.LastError, a.CreatedAt.UTC(),
 	)
 	if err != nil {
 		return err
@@ -67,13 +68,13 @@ func (s *Store) UpdateAccount(a *Account) error {
 			imap_host = ?, imap_port = ?, imap_security = ?,
 			smtp_host = ?, smtp_port = ?, smtp_security = ?,
 			username = ?, password_enc = ?, access_token_enc = ?, refresh_token_enc = ?, token_expiry = ?,
-			requires_imap_id = ?, sync_enabled = ?
+			requires_imap_id = ?, sync_enabled = ?, carddav_url = ?
 		WHERE id = ?`,
 		a.Provider, a.DisplayName, a.Email, a.Color, a.AuthMethod,
 		a.IMAPHost, a.IMAPPort, a.IMAPSecurity,
 		a.SMTPHost, a.SMTPPort, a.SMTPSecurity,
 		a.Username, a.PasswordEnc, a.AccessTokenEnc, a.RefreshTokenEnc, a.TokenExpiry,
-		boolToInt(a.RequiresIMAPID), boolToInt(a.SyncEnabled), a.ID,
+		boolToInt(a.RequiresIMAPID), boolToInt(a.SyncEnabled), a.CardDAVURL, a.ID,
 	)
 	return err
 }
@@ -116,7 +117,7 @@ func (s *Store) GetAccount(id string) (*Account, error) {
 		SELECT id, provider, display_name, email, color, auth_method,
 			imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security,
 			username, password_enc, access_token_enc, refresh_token_enc, token_expiry,
-			requires_imap_id, sync_enabled, db_dir, last_sync_at, last_error, created_at
+			requires_imap_id, sync_enabled, db_dir, carddav_url, last_sync_at, last_error, created_at
 		FROM accounts WHERE id = ?`, id)
 	a, err := scanAccount(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -130,7 +131,7 @@ func (s *Store) FindAccountByEmailAndProvider(email, provider string) (*Account,
 		SELECT id, provider, display_name, email, color, auth_method,
 			imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security,
 			username, password_enc, access_token_enc, refresh_token_enc, token_expiry,
-			requires_imap_id, sync_enabled, db_dir, last_sync_at, last_error, created_at
+			requires_imap_id, sync_enabled, db_dir, carddav_url, last_sync_at, last_error, created_at
 		FROM accounts WHERE lower(email) = lower(?) AND provider = ? LIMIT 1`, email, provider)
 	a, err := scanAccount(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -144,7 +145,7 @@ func (s *Store) ListAccounts() ([]*Account, error) {
 		SELECT id, provider, display_name, email, color, auth_method,
 			imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security,
 			username, password_enc, access_token_enc, refresh_token_enc, token_expiry,
-			requires_imap_id, sync_enabled, db_dir, last_sync_at, last_error, created_at
+			requires_imap_id, sync_enabled, db_dir, carddav_url, last_sync_at, last_error, created_at
 		FROM accounts ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
@@ -174,7 +175,7 @@ func scanAccount(sc scanner) (*Account, error) {
 		&a.ID, &a.Provider, &a.DisplayName, &a.Email, &a.Color, &a.AuthMethod,
 		&a.IMAPHost, &a.IMAPPort, &a.IMAPSecurity, &a.SMTPHost, &a.SMTPPort, &a.SMTPSecurity,
 		&a.Username, &a.PasswordEnc, &a.AccessTokenEnc, &a.RefreshTokenEnc, &tokenExp,
-		&reqID, &syncEn, &a.DBDir, &lastSync, &a.LastError, &a.CreatedAt,
+		&reqID, &syncEn, &a.DBDir, &a.CardDAVURL, &lastSync, &a.LastError, &a.CreatedAt,
 	)
 	if err != nil {
 		return nil, err

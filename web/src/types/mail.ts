@@ -12,6 +12,7 @@ export interface ProviderPreset {
   smtpHost: string;
   smtpPort: number;
   smtpSecurity: SecurityMode;
+  carddavUrl?: string;
   authMethods: AuthMethod[];
   defaultAuth: AuthMethod;
   requiresImapId: boolean;
@@ -59,6 +60,7 @@ export interface Account {
   requiresImapId: boolean;
   syncEnabled: boolean;
   dbDir?: string;
+  carddavUrl?: string;
   lastSyncAt?: string;
   lastError: string;
   createdAt: string;
@@ -240,9 +242,24 @@ export interface Contact {
   email: string;
   notes: string;
   groupName: string;
-  source: 'manual' | 'collected';
+  source: 'manual' | 'collected' | 'remote';
+  accountId?: string;
   sendCount: number;
   lastContactedAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface RemoteContactSyncResult {
+  accountId: string;
+  accountEmail: string;
+  provider: string;
+  protocol: 'google-people' | 'microsoft-graph' | 'carddav' | string;
+  endpoint?: string;
+  totalFetched: number;
+  added: number;
+  updated: number;
+  ok: boolean;
+  needsReauth?: boolean;
+  message: string;
 }

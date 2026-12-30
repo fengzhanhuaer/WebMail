@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   BookUser,
+  CheckCircle2,
+  CloudDownload,
   Download,
   Edit3,
   Loader2,
@@ -12,23 +15,27 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import type { Contact } from '../types/mail';
+import type { Account, Contact, RemoteContactSyncResult } from '../types/mail';
 import { api } from '../lib/api';
 import { getInitials } from '../lib/format';
 import { ModalDialog } from './ModalDialog';
 
 interface ContactsModalProps {
   open: boolean;
+  accounts: Account[];
   onClose: () => void;
   onComposeTo: (contact: Contact) => void;
+  onManageAccount: (account: Account) => void;
   onContactsChanged: (contacts: Contact[]) => void;
   onToast: (msg: string, kind?: 'info' | 'err') => void;
 }
 
 export const ContactsModal: React.FC<ContactsModalProps> = ({
   open,
+  accounts,
   onClose,
   onComposeTo,
+  onManageAccount,
   onContactsChanged,
   onToast,
 }) => {
@@ -36,6 +43,9 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   const [groups, setGroups] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [syncingRemote, setSyncingRemote] = useState(false);
+  const [syncAccountId, setSyncAccountId] = useState<string>('');
+  const [syncResults, setSyncResults] = useState<RemoteContactSyncResult[] | null>(null);
   const [query, setQuery] = useState('');
   const [activeGroup, setActiveGroup] = useState<string>('');
 
@@ -66,6 +76,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setError('');
+    setSyncResults(null);
     setEditorOpen(false);
     setEditingId(null);
     loadContacts();
@@ -167,6 +178,44 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
     }
   };
 
+  const handleSyncRemote = async () => {
+    if (accounts.length === 0) {
+      setError('请先添加邮箱账号后再同步远程通讯录');
+      return;
+    }
+    setSyncingRemote(true);
+    setError('');
+    setSyncResults(null);
+    try {
+      const res = await api.syncRemoteContacts(syncAccountId || undefined);
+      setContacts(res.contacts || []);
+      setGroups(res.groups || []);
+      setSyncResults(res.results || []);
+      onContactsChanged(res.contacts || []);
+      const okCount = (res.results || []).filter((r) => r.ok).length;
+      if (okCount > 0) {
+        onToast(`远程通讯录同步完成：共新增 ${res.totalAdded} 位、更新 ${res.totalUpdated} 位联系人`);
+      }
+    } catch (err: any) {
+      setError(err.message || '同步远程通讯录失败');
+    } finally {
+      setSyncingRemote(false);
+    }
+  };
+
+  const protocolLabel = (proto: string) => {
+    switch (proto) {
+      case 'google-people':
+        return 'Google People API';
+      case 'microsoft-graph':
+        return 'Microsoft Graph';
+      case 'carddav':
+        return 'CardDAV';
+      default:
+        return proto;
+    }
+  };
+
   return (
     <ModalDialog
       open={open}
@@ -207,6 +256,41 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
             )}
           </div>
 
+          {accounts.length > 0 && (
+            <div className="inline-flex items-center rounded-lg border overflow-hidden" style={{ borderColor: 'var(--border-strong)' }}>
+              {accounts.length > 1 && (
+                <select
+                  value={syncAccountId}
+                  onChange={(e) => setSyncAccountId(e.target.value)}
+                  className="text-xs px-2 py-2 border-r outline-none max-w-[140px]"
+                  style={{
+                    background: 'var(--bg-app)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <option value="">全部账号</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.email}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                disabled={syncingRemote}
+                onClick={handleSyncRemote}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50"
+                style={{ color: 'var(--accent)' }}
+                title="从 Gmail / Outlook / CardDAV 同步远程通讯录"
+              >
+                {syncingRemote ? <Loader2 size={13} className="animate-spin" /> : <CloudDownload size={13} />}
+                <span>{syncingRemote ? '同步中…' : '同步远程通讯录'}</span>
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             disabled={importing}
@@ -215,7 +299,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
             style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
           >
             {importing ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
-            <span>从历史邮件提取</span>
+            <span>从邮件提取</span>
           </button>
 
           <button
@@ -357,6 +441,75 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
           </div>
         )}
 
+        {/* Per-account Remote Sync Report */}
+        {syncResults && syncResults.length > 0 && (
+          <div
+            className="p-3 rounded-xl border space-y-2 text-xs"
+            style={{ background: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-semibold">远程通讯录同步结果</span>
+              <button
+                type="button"
+                onClick={() => setSyncResults(null)}
+                className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X size={13} />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {syncResults.map((r) => {
+                const targetAcc = accounts.find((a) => a.id === r.accountId);
+                return (
+                  <div
+                    key={r.accountId}
+                    className="p-2 rounded-lg border flex items-start justify-between gap-2"
+                    style={{
+                      background: 'var(--bg-surface)',
+                      borderColor: r.ok ? 'rgba(16,185,129,0.3)' : 'rgba(245,158,11,0.35)',
+                    }}
+                  >
+                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                      {r.ok ? (
+                        <CheckCircle2 size={14} className="text-emerald-500 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle size={14} className="text-amber-500 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold">{r.accountEmail}</span>
+                          <span
+                            className="text-[10px] px-1.5 py-0.5 rounded-full"
+                            style={{ background: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                          >
+                            {protocolLabel(r.protocol)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] mt-0.5 break-all leading-relaxed" style={{ color: r.ok ? 'var(--text-secondary)' : '#d97706' }}>
+                          {r.message}
+                        </div>
+                      </div>
+                    </div>
+                    {!r.ok && targetAcc && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onManageAccount(targetAcc);
+                        }}
+                        className="px-2 py-1 rounded text-[11px] font-semibold bg-amber-500 text-white shrink-0 cursor-pointer hover:bg-amber-600"
+                      >
+                        {r.needsReauth ? '去重新授权' : '账号设置'}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Contact List */}
         {loading ? (
           <div className="py-12 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -402,6 +555,14 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
                           style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
                         >
                           {c.groupName}
+                        </span>
+                      )}
+                      {c.source === 'remote' && (
+                        <span
+                          className="text-[10px] px-1.5 py-0.5 rounded-full"
+                          style={{ background: 'rgba(11,110,243,0.12)', color: 'var(--accent)' }}
+                        >
+                          远程同步
                         </span>
                       )}
                       {c.source === 'collected' && (

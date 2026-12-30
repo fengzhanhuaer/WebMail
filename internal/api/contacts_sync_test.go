@@ -1,0 +1,223 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"webmail/internal/db"
+	"webmail/internal/mail"
+)
+
+func TestSyncRemoteContactsGoogleGraphAndCardDAV(t *testing.T) {
+	// 1. Mock Google People API
+	googleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer google-test-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"connections": [
+				{
+					"names": [{"displayName": "张伟"}],
+					"emailAddresses": [{"value": "zhangwei@google-partner.com"}],
+					"organizations": [{"name": "研发部", "title": "工程师"}],
+					"phoneNumbers": [{"value": "13800138000"}]
+				}
+			]
+		}`))
+	}))
+	defer googleSrv.Close()
+
+	// 2. Mock Microsoft Graph API
+	graphSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer graph-test-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"value": [
+				{
+					"displayName": "李敏",
+					"companyName": "华东客户",
+					"jobTitle": "总监",
+					"mobilePhone": "13900139000",
+					"emailAddresses": [{"name": "Li Min", "address": "limin@outlook-client.com"}]
+				}
+			]
+		}`))
+	}))
+	defer graphSrv.Close()
+
+	// 3. Mock Standard CardDAV Server (PROPFIND principal -> home-set -> addressbook -> REPORT vCard)
+	carddavSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "corp@ieslab.cn" || pass != "corp-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		switch {
+		case r.Method == "PROPFIND" && r.URL.Path == "/":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:current-user-principal><D:href>/principals/corp/</D:href></D:current-user-principal>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "PROPFIND" && r.URL.Path == "/principals/corp/":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/principals/corp/</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:addressbook-home-set><D:href>/addressbooks/corp/</D:href></C:addressbook-home-set>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "PROPFIND" && r.URL.Path == "/addressbooks/corp/":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/addressbooks/corp/default/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>企业通讯录</D:displayname>
+        <D:resourcetype><D:collection/><C:addressbook/></D:resourcetype>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "REPORT" && r.URL.Path == "/addressbooks/corp/default/":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/addressbooks/corp/default/1.vcf</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:address-data>BEGIN:VCARD
+VERSION:3.0
+FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=E6=9B=B9=E4=BF=8A=E9=9B=B7
+EMAIL;TYPE=WORK:caojunlei@ieslab.cn
+ORG:积成电子
+TITLE:项目经理
+CATEGORIES:企业同事
+END:VCARD</C:address-data>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer carddavSrv.Close()
+
+	srv := newTestServer(t)
+	srv.Mail.GooglePeopleBaseURL = googleSrv.URL
+	srv.Mail.MicrosoftGraphBaseURL = graphSrv.URL
+	srv.Mail.GraphTokenOverride = "graph-test-token"
+	srv.Mail.ContactsHTTPClient = googleSrv.Client()
+
+	h := srv.Handler()
+	cookies := loginTestCookies(t, h)
+
+	// Seed Gmail OAuth2 account
+	gTokEnc, _ := srv.Vault.Encrypt("google-test-token")
+	futureExp := time.Now().Add(time.Hour)
+	accGmail := &db.Account{
+		ID: uuid.NewString(), Provider: "gmail", DisplayName: "My Gmail", Email: "me@gmail.com",
+		Color: "#EA4335", AuthMethod: "oauth2", IMAPHost: "imap.gmail.com", IMAPPort: 993, IMAPSecurity: "tls",
+		SMTPHost: "smtp.gmail.com", SMTPPort: 465, SMTPSecurity: "tls", Username: "me@gmail.com",
+		AccessTokenEnc: gTokEnc, TokenExpiry: &futureExp, SyncEnabled: true, CreatedAt: time.Now().UTC(),
+	}
+	// Seed Outlook OAuth2 account
+	accOutlook := &db.Account{
+		ID: uuid.NewString(), Provider: "outlook", DisplayName: "My Outlook", Email: "me@live.com",
+		Color: "#0078D4", AuthMethod: "oauth2", IMAPHost: "outlook.office365.com", IMAPPort: 993, IMAPSecurity: "tls",
+		SMTPHost: "smtp.office365.com", SMTPPort: 587, SMTPSecurity: "starttls", Username: "me@live.com",
+		SyncEnabled: true, CreatedAt: time.Now().UTC(),
+	}
+	// Seed Custom CardDAV account
+	corpPassEnc, _ := srv.Vault.Encrypt("corp-secret")
+	accCorp := &db.Account{
+		ID: uuid.NewString(), Provider: "custom", DisplayName: "Corp Mail", Email: "corp@ieslab.cn",
+		Color: "#6366F1", AuthMethod: "password", IMAPHost: "mail.ieslab.cn", IMAPPort: 993, IMAPSecurity: "tls",
+		SMTPHost: "mail.ieslab.cn", SMTPPort: 465, SMTPSecurity: "tls", Username: "corp@ieslab.cn",
+		PasswordEnc: corpPassEnc, CardDAVURL: carddavSrv.URL + "/", SyncEnabled: true, CreatedAt: time.Now().UTC(),
+	}
+
+	for _, a := range []*db.Account{accGmail, accOutlook, accCorp} {
+		if err := srv.Store.CreateAccount(a); err != nil {
+			t.Fatalf("create account %s: %v", a.Email, err)
+		}
+	}
+
+	// Trigger POST /api/contacts/sync-remote (all accounts)
+	req := httptest.NewRequest(http.MethodPost, "/api/contacts/sync-remote", bytes.NewBufferString(`{}`))
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sync-remote failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		OK         bool                            `json:"ok"`
+		TotalAdded int                             `json:"totalAdded"`
+		Results    []*mail.RemoteContactSyncResult `json:"results"`
+		Contacts   []db.Contact                    `json:"contacts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Results) != 3 {
+		t.Fatalf("expected 3 account results, got %d", len(resp.Results))
+	}
+	for _, r := range resp.Results {
+		if !r.OK || r.Added != 1 {
+			t.Fatalf("expected account %s (%s) to add 1 contact, got %+v", r.AccountEmail, r.Protocol, r)
+		}
+	}
+	if resp.TotalAdded != 3 || len(resp.Contacts) != 3 {
+		t.Fatalf("expected 3 synced contacts, got totalAdded=%d len=%d", resp.TotalAdded, len(resp.Contacts))
+	}
+
+	byEmail := map[string]db.Contact{}
+	for _, c := range resp.Contacts {
+		byEmail[c.Email] = c
+	}
+	if c := byEmail["zhangwei@google-partner.com"]; c.Name != "张伟" || c.Source != "remote" {
+		t.Fatalf("unexpected Google contact: %+v", c)
+	}
+	if c := byEmail["limin@outlook-client.com"]; c.Name != "李敏" || c.GroupName != "华东客户" {
+		t.Fatalf("unexpected Outlook contact: %+v", c)
+	}
+	if c := byEmail["caojunlei@ieslab.cn"]; c.Name != "曹俊雷" || c.GroupName != "企业同事" {
+		t.Fatalf("unexpected CardDAV contact: %+v", c)
+	}
+}

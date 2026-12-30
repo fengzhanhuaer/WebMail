@@ -87,6 +87,7 @@ type accountPayload struct {
 	SMTPSecurity   string `json:"smtpSecurity"`
 	Username       string `json:"username"`
 	Password       string `json:"password"`
+	CardDAVURL     *string `json:"carddavUrl"`
 	RequiresIMAPID *bool  `json:"requiresImapId"`
 	SyncEnabled    *bool  `json:"syncEnabled"`
 }
@@ -166,6 +167,13 @@ func (s *Server) buildCandidateAccount(p accountPayload) (*db.Account, error) {
 		return nil, err
 	}
 
+	carddavURL := ""
+	if p.CardDAVURL != nil {
+		carddavURL = strings.TrimSpace(*p.CardDAVURL)
+	}
+	if carddavURL == "" && preset != nil && preset.CardDAVURL != "" {
+		carddavURL = preset.CardDAVURL
+	}
 	return &db.Account{
 		ID:             uuid.NewString(),
 		Provider:       p.Provider,
@@ -181,6 +189,7 @@ func (s *Server) buildCandidateAccount(p accountPayload) (*db.Account, error) {
 		SMTPSecurity:   smtpSec,
 		Username:       username,
 		PasswordEnc:    passEnc,
+		CardDAVURL:     carddavURL,
 		RequiresIMAPID: requiresID,
 		SyncEnabled:    syncEnabled,
 		CreatedAt:      time.Now().UTC(),
@@ -316,6 +325,9 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.SyncEnabled != nil {
 		existing.SyncEnabled = *p.SyncEnabled
+	}
+	if p.CardDAVURL != nil {
+		existing.CardDAVURL = strings.TrimSpace(*p.CardDAVURL)
 	}
 
 	if err := s.Store.UpdateAccount(existing); err != nil {

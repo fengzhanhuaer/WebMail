@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"webmail/internal/db"
+	"webmail/internal/mail"
 )
 
 func (s *Server) handleListContacts(w http.ResponseWriter, r *http.Request) {
@@ -98,5 +101,60 @@ func (s *Server) handleImportContactsFromMail(w http.ResponseWriter, r *http.Req
 		"scanned":  scanned,
 		"contacts": contacts,
 		"groups":   groups,
+	})
+}
+
+func (s *Server) handleSyncRemoteContacts(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AccountID string `json:"accountId"`
+	}
+	_ = decodeJSON(r, &body)
+	accountID := strings.TrimSpace(body.AccountID)
+	if accountID == "" {
+		accountID = strings.TrimSpace(r.URL.Query().Get("accountId"))
+	}
+
+	var targets []*db.Account
+	if accountID != "" {
+		acc, err := s.Store.GetAccount(accountID)
+		if err != nil || acc == nil {
+			writeError(w, http.StatusNotFound, "邮箱账号不存在")
+			return
+		}
+		targets = []*db.Account{acc}
+	} else {
+		all, err := s.Store.ListAccounts()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		targets = all
+	}
+
+	results := make([]*mail.RemoteContactSyncResult, 0, len(targets))
+	totalAdded := 0
+	totalUpdated := 0
+	totalFetched := 0
+
+	for _, acc := range targets {
+		ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+		res := s.Mail.SyncRemoteContacts(ctx, acc)
+		cancel()
+		results = append(results, res)
+		totalAdded += res.Added
+		totalUpdated += res.Updated
+		totalFetched += res.TotalFetched
+	}
+
+	contacts, _ := s.Store.ListContacts("", "")
+	groups, _ := s.Store.ListContactGroups()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"results":      results,
+		"totalFetched": totalFetched,
+		"totalAdded":   totalAdded,
+		"totalUpdated": totalUpdated,
+		"contacts":     contacts,
+		"groups":       groups,
 	})
 }

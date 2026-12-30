@@ -1,0 +1,997 @@
+package mail
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
+
+	"webmail/internal/applog"
+	"webmail/internal/db"
+)
+
+// RemoteContactSyncResult reports the outcome of syncing remote contacts for a single email account.
+type RemoteContactSyncResult struct {
+	AccountID    string `json:"accountId"`
+	AccountEmail string `json:"accountEmail"`
+	Provider     string `json:"provider"`
+	Protocol     string `json:"protocol"` // "google-people" | "microsoft-graph" | "carddav"
+	Endpoint     string `json:"endpoint,omitempty"`
+	TotalFetched int    `json:"totalFetched"`
+	Added        int    `json:"added"`
+	Updated      int    `json:"updated"`
+	OK           bool   `json:"ok"`
+	NeedsReauth  bool   `json:"needsReauth,omitempty"`
+	Message      string `json:"message"`
+}
+
+type remoteContactRecord struct {
+	Name      string
+	Email     string
+	GroupName string
+	Notes     string
+}
+
+// SyncRemoteContacts pulls contacts from an account's remote address book:
+//   - Gmail (OAuth 2.0): Google People API (connections + otherContacts)
+//   - Outlook / Microsoft 365 (OAuth 2.0): Microsoft Graph /me/contacts
+//   - QQ / 163 / Custom / Explicit CardDAV URL: Standard CardDAV (RFC 6352 + RFC 6764 discovery)
+func (s *ClientService) SyncRemoteContacts(ctx context.Context, acc *db.Account) *RemoteContactSyncResult {
+	res := &RemoteContactSyncResult{
+		AccountID:    acc.ID,
+		AccountEmail: acc.Email,
+		Provider:     acc.Provider,
+	}
+
+	var (
+		records []remoteContactRecord
+		err     error
+	)
+
+	explicitCardDAV := strings.TrimSpace(acc.CardDAVURL)
+	switch {
+	case explicitCardDAV != "":
+		res.Protocol = "carddav"
+		records, res.Endpoint, err = s.syncCardDAVContacts(ctx, acc, []string{explicitCardDAV})
+	case acc.Provider == "gmail" && acc.AuthMethod == "oauth2":
+		res.Protocol = "google-people"
+		res.Endpoint = "https://people.googleapis.com/v1/people/me/connections"
+		records, err = s.syncGoogleContacts(ctx, acc)
+	case acc.Provider == "outlook" && acc.AuthMethod == "oauth2":
+		res.Protocol = "microsoft-graph"
+		res.Endpoint = "https://graph.microsoft.com/v1.0/me/contacts"
+		records, err = s.syncMicrosoftContacts(ctx, acc)
+	default:
+		res.Protocol = "carddav"
+		candidates := defaultCardDAVCandidates(acc)
+		records, res.Endpoint, err = s.syncCardDAVContacts(ctx, acc, candidates)
+	}
+
+	if err != nil {
+		res.OK = false
+		res.Message = err.Error()
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "重新授权") || strings.Contains(lower, "403") || strings.Contains(lower, "401") ||
+			strings.Contains(lower, "insufficient") || strings.Contains(lower, "consent") || strings.Contains(lower, "scope") {
+			res.NeedsReauth = true
+		}
+		applog.Warn("contacts", fmt.Sprintf("同步远程通讯录失败 (%s / %s)", acc.Email, res.Protocol), err.Error())
+		return res
+	}
+
+	ownEmail := strings.ToLower(strings.TrimSpace(acc.Email))
+	for _, rec := range records {
+		_, normEmail := db.NormalizeContactEmail(rec.Email)
+		if normEmail == "" || normEmail == ownEmail {
+			continue
+		}
+		res.TotalFetched++
+		added, updated, upErr := s.Store.UpsertRemoteContact(acc.ID, rec.Name, normEmail, rec.GroupName, rec.Notes)
+		if upErr != nil {
+			continue
+		}
+		if added {
+			res.Added++
+		} else if updated {
+			res.Updated++
+		}
+	}
+
+	res.OK = true
+	res.Message = fmt.Sprintf("同步成功：拉取 %d 条，新增 %d 位，更新 %d 位", res.TotalFetched, res.Added, res.Updated)
+	applog.Info("contacts", fmt.Sprintf("同步远程通讯录成功 (%s / %s)", acc.Email, res.Protocol), res.Message)
+	return res
+}
+
+func (s *ClientService) contactsClient() *http.Client {
+	if s.ContactsHTTPClient != nil {
+		return s.ContactsHTTPClient
+	}
+	return &http.Client{Timeout: 25 * time.Second}
+}
+
+// ============================================================================
+// 1. Google People API (Gmail OAuth 2.0)
+// ============================================================================
+
+func (s *ClientService) syncGoogleContacts(ctx context.Context, acc *db.Account) ([]remoteContactRecord, error) {
+	token, err := s.OAuth.EnsureAccessToken(ctx, acc)
+	if err != nil {
+		return nil, fmt.Errorf("获取 Gmail OAuth Token 失败，请重新授权: %w", err)
+	}
+	baseURL := "https://people.googleapis.com"
+	if s.GooglePeopleBaseURL != "" {
+		baseURL = strings.TrimRight(s.GooglePeopleBaseURL, "/")
+	}
+
+	var all []remoteContactRecord
+	pageToken := ""
+	for page := 0; page < 20; page++ {
+		u := baseURL + "/v1/people/me/connections?personFields=names,emailAddresses,organizations,phoneNumbers,biographies&pageSize=1000"
+		if pageToken != "" {
+			u += "&pageToken=" + url.QueryEscape(pageToken)
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+
+		resp, err := s.contactsClient().Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("连接 Google People API 失败: %w", err)
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		_ = resp.Body.Close()
+
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("Gmail 尚未授予通讯录读取权限（HTTP %d）。请在 Google Cloud 启用「People API」，并在左侧账号管理 → 授权与认证中点击「重新进行 OAuth 2.0 授权」", resp.StatusCode)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("Google People API 返回 HTTP %d: %s", resp.StatusCode, trimErrSnippet(body))
+		}
+
+		var payload struct {
+			Connections []struct {
+				Names []struct {
+					DisplayName string `json:"displayName"`
+				} `json:"names"`
+				EmailAddresses []struct {
+					Value string `json:"value"`
+				} `json:"emailAddresses"`
+				Organizations []struct {
+					Name  string `json:"name"`
+					Title string `json:"title"`
+				} `json:"organizations"`
+				PhoneNumbers []struct {
+					Value string `json:"value"`
+				} `json:"phoneNumbers"`
+				Biographies []struct {
+					Value string `json:"value"`
+				} `json:"biographies"`
+			} `json:"connections"`
+			NextPageToken string `json:"nextPageToken"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return nil, fmt.Errorf("解析 Google 通讯录响应失败: %w", err)
+		}
+
+		for _, person := range payload.Connections {
+			name := ""
+			if len(person.Names) > 0 {
+				name = strings.TrimSpace(person.Names[0].DisplayName)
+			}
+			var noteParts []string
+			group := "Google 通讯录"
+			if len(person.Organizations) > 0 {
+				org := strings.TrimSpace(person.Organizations[0].Name)
+				title := strings.TrimSpace(person.Organizations[0].Title)
+				if org != "" {
+					group = org
+					noteParts = append(noteParts, org)
+				}
+				if title != "" {
+					noteParts = append(noteParts, title)
+				}
+			}
+			if len(person.PhoneNumbers) > 0 && strings.TrimSpace(person.PhoneNumbers[0].Value) != "" {
+				noteParts = append(noteParts, "电话: "+strings.TrimSpace(person.PhoneNumbers[0].Value))
+			}
+			if len(person.Biographies) > 0 && strings.TrimSpace(person.Biographies[0].Value) != "" {
+				noteParts = append(noteParts, strings.TrimSpace(person.Biographies[0].Value))
+			}
+			notes := strings.Join(noteParts, " | ")
+
+			for _, em := range person.EmailAddresses {
+				addr := strings.TrimSpace(em.Value)
+				if addr == "" {
+					continue
+				}
+				all = append(all, remoteContactRecord{
+					Name:      name,
+					Email:     addr,
+					GroupName: group,
+					Notes:     notes,
+				})
+			}
+		}
+
+		if payload.NextPageToken == "" {
+			break
+		}
+		pageToken = payload.NextPageToken
+	}
+
+	return all, nil
+}
+
+// ============================================================================
+// 2. Microsoft Graph API (Outlook / Microsoft 365 OAuth 2.0)
+// ============================================================================
+
+func (s *ClientService) syncMicrosoftContacts(ctx context.Context, acc *db.Account) ([]remoteContactRecord, error) {
+	var token string
+	var err error
+	if s.GraphTokenOverride != "" {
+		token = s.GraphTokenOverride
+	} else {
+		token, err = s.OAuth.EnsureGraphAccessToken(ctx, acc, "https://graph.microsoft.com/Contacts.Read")
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	baseURL := "https://graph.microsoft.com"
+	if s.MicrosoftGraphBaseURL != "" {
+		baseURL = strings.TrimRight(s.MicrosoftGraphBaseURL, "/")
+	}
+
+	nextURL := baseURL + "/v1.0/me/contacts?$top=200&$select=displayName,emailAddresses,companyName,jobTitle,mobilePhone,personalNotes,categories"
+	var all []remoteContactRecord
+
+	for page := 0; page < 25 && nextURL != ""; page++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, nextURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+
+		resp, err := s.contactsClient().Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("连接 Microsoft Graph API 失败: %w", err)
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		_ = resp.Body.Close()
+
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("Outlook 尚未授予通讯录权限 Contacts.Read（HTTP %d）。请在左侧账号管理 → 授权与认证中点击「重新进行 OAuth 2.0 授权」", resp.StatusCode)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("Microsoft Graph API 返回 HTTP %d: %s", resp.StatusCode, trimErrSnippet(body))
+		}
+
+		var payload struct {
+			Value []struct {
+				DisplayName    string `json:"displayName"`
+				CompanyName    string `json:"companyName"`
+				JobTitle       string `json:"jobTitle"`
+				MobilePhone    string `json:"mobilePhone"`
+				PersonalNotes  string `json:"personalNotes"`
+				Categories     []string `json:"categories"`
+				EmailAddresses []struct {
+					Name    string `json:"name"`
+					Address string `json:"address"`
+				} `json:"emailAddresses"`
+			} `json:"value"`
+			NextLink string `json:"@odata.nextLink"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return nil, fmt.Errorf("解析 Outlook 通讯录响应失败: %w", err)
+		}
+
+		for _, item := range payload.Value {
+			group := "Outlook 通讯录"
+			if len(item.Categories) > 0 && strings.TrimSpace(item.Categories[0]) != "" {
+				group = strings.TrimSpace(item.Categories[0])
+			} else if strings.TrimSpace(item.CompanyName) != "" {
+				group = strings.TrimSpace(item.CompanyName)
+			}
+
+			var noteParts []string
+			if strings.TrimSpace(item.CompanyName) != "" {
+				noteParts = append(noteParts, strings.TrimSpace(item.CompanyName))
+			}
+			if strings.TrimSpace(item.JobTitle) != "" {
+				noteParts = append(noteParts, strings.TrimSpace(item.JobTitle))
+			}
+			if strings.TrimSpace(item.MobilePhone) != "" {
+				noteParts = append(noteParts, "电话: "+strings.TrimSpace(item.MobilePhone))
+			}
+			if strings.TrimSpace(item.PersonalNotes) != "" {
+				noteParts = append(noteParts, strings.TrimSpace(item.PersonalNotes))
+			}
+			notes := strings.Join(noteParts, " | ")
+
+			for _, em := range item.EmailAddresses {
+				addr := strings.TrimSpace(em.Address)
+				if addr == "" {
+					continue
+				}
+				name := strings.TrimSpace(item.DisplayName)
+				if name == "" {
+					name = strings.TrimSpace(em.Name)
+				}
+				all = append(all, remoteContactRecord{
+					Name:      name,
+					Email:     addr,
+					GroupName: group,
+					Notes:     notes,
+				})
+			}
+		}
+
+		nextURL = payload.NextLink
+	}
+
+	return all, nil
+}
+
+// ============================================================================
+// 3. Standard CardDAV (RFC 6352 + RFC 6764) — QQ, 163, Coremail, iCloud, Custom
+// ============================================================================
+
+func defaultCardDAVCandidates(acc *db.Account) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			return
+		}
+		if _, ok := seen[u]; ok {
+			return
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+
+	imapHost := strings.TrimSpace(strings.ToLower(acc.IMAPHost))
+
+	switch acc.Provider {
+	case "qq":
+		add("https://dav.qq.com/")
+		add("https://dav.qq.com/.well-known/carddav")
+	case "163":
+		add("https://carddav.163.com/")
+		add("https://dav.163.com/")
+	case "qiye163":
+		if strings.Contains(imapHost, "hz.qiye.163.com") {
+			add("https://contactshz.qiye.163.com/")
+			add("https://contactshz.qiye.163.com/.well-known/carddav")
+			add("https://contacts.qiye.163.com/")
+		} else {
+			add("https://contacts.qiye.163.com/")
+			add("https://contacts.qiye.163.com/.well-known/carddav")
+			add("https://contactshz.qiye.163.com/")
+		}
+	}
+
+	// Also auto-detect NetEase Enterprise Mail when added under the "custom" provider
+	if strings.Contains(imapHost, "qiye.163.com") {
+		if strings.Contains(imapHost, "hz.qiye.163.com") {
+			add("https://contactshz.qiye.163.com/")
+			add("https://contactshz.qiye.163.com/.well-known/carddav")
+			add("https://contacts.qiye.163.com/")
+		} else {
+			add("https://contacts.qiye.163.com/")
+			add("https://contacts.qiye.163.com/.well-known/carddav")
+			add("https://contactshz.qiye.163.com/")
+		}
+	}
+
+	if imapHost != "" {
+		add("https://" + imapHost + "/.well-known/carddav")
+		if strings.HasPrefix(imapHost, "imap.") {
+			base := strings.TrimPrefix(imapHost, "imap.")
+			add("https://dav." + base + "/")
+			add("https://carddav." + base + "/")
+			add("https://mail." + base + "/.well-known/carddav")
+		}
+	}
+
+	if parts := strings.Split(strings.ToLower(strings.TrimSpace(acc.Email)), "@"); len(parts) == 2 && parts[1] != "" {
+		dom := parts[1]
+		add("https://dav." + dom + "/")
+		add("https://carddav." + dom + "/")
+		add("https://mail." + dom + "/.well-known/carddav")
+		add("https://" + dom + "/.well-known/carddav")
+	}
+
+	return out
+}
+
+func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account, candidates []string) ([]remoteContactRecord, string, error) {
+	if len(candidates) == 0 {
+		return nil, "", errors.New("未配置 CardDAV 通讯录地址，请在「账号管理 → 二次设置」填写该邮箱的 CardDAV 地址")
+	}
+
+	var password, bearer string
+	if acc.AuthMethod == "oauth2" {
+		tok, err := s.OAuth.EnsureAccessToken(ctx, acc)
+		if err != nil {
+			return nil, "", err
+		}
+		bearer = tok
+	} else {
+		pass, err := s.Vault.Decrypt(acc.PasswordEnc)
+		if err != nil {
+			return nil, "", fmt.Errorf("解密邮箱授权码失败: %w", err)
+		}
+		password = pass
+	}
+
+	doDAV := func(method, targetURL, depth, xmlBody string) (int, []byte, string, error) {
+		var bodyReader io.Reader
+		if xmlBody != "" {
+			bodyReader = strings.NewReader(xmlBody)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
+		if err != nil {
+			return 0, nil, targetURL, err
+		}
+		if depth != "" {
+			req.Header.Set("Depth", depth)
+		}
+		if xmlBody != "" {
+			req.Header.Set("Content-Type", "application/xml; charset=utf-8")
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		} else {
+			req.SetBasicAuth(acc.Username, password)
+		}
+		req.Header.Set("User-Agent", "WebMail-CardDAV/1.0")
+
+		resp, err := s.contactsClient().Do(req)
+		if err != nil {
+			return 0, nil, targetURL, err
+		}
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		finalURL := resp.Request.URL.String()
+		_ = resp.Body.Close()
+		return resp.StatusCode, data, finalURL, nil
+	}
+
+	const propfindPrincipal = `<?xml version="1.0" encoding="utf-8"?>
+<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:prop>
+    <D:current-user-principal/>
+    <C:addressbook-home-set/>
+    <D:resourcetype/>
+  </D:prop>
+</D:propfind>`
+
+	const propfindHome = `<?xml version="1.0" encoding="utf-8"?>
+<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:prop>
+    <C:addressbook-home-set/>
+  </D:prop>
+</D:propfind>`
+
+	const propfindBooks = `<?xml version="1.0" encoding="utf-8"?>
+<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:prop>
+    <D:displayname/>
+    <D:resourcetype/>
+  </D:prop>
+</D:propfind>`
+
+	const reportQuery = `<?xml version="1.0" encoding="utf-8"?>
+<C:addressbook-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:prop>
+    <D:getetag/>
+    <C:address-data/>
+  </D:prop>
+</C:addressbook-query>`
+
+	var lastErr error
+	for _, startURL := range candidates {
+		status, data, baseURL, err := doDAV("PROPFIND", startURL, "0", propfindPrincipal)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, startURL, fmt.Errorf("CardDAV 认证失败（HTTP %d，%s）。请确认邮箱已开启 CardDAV 服务或检查账号密码/授权码", status, startURL)
+		}
+		if status != http.StatusMultiStatus && status != http.StatusOK {
+			lastErr = fmt.Errorf("HTTP %d (%s)", status, startURL)
+			continue
+		}
+
+		ms, err := parseDAVMultiStatus(data)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+
+		// Collect addressbook URLs (either directly if user pasted an addressbook URL, or via home-set/principal)
+		type bookInfo struct {
+			URL  string
+			Name string
+		}
+		var books []bookInfo
+		var homeURL string
+		var principalURL string
+
+		for _, resp := range ms.Responses {
+			if resp.IsAddressbook() {
+				books = append(books, bookInfo{
+					URL:  resolveDAVHref(baseURL, resp.Href),
+					Name: resp.DisplayName(),
+				})
+			}
+			if h := resp.AddressbookHomeHref(); h != "" && homeURL == "" {
+				homeURL = resolveDAVHref(baseURL, h)
+			}
+			if p := resp.PrincipalHref(); p != "" && principalURL == "" {
+				principalURL = resolveDAVHref(baseURL, p)
+			}
+		}
+
+		if len(books) == 0 && homeURL == "" && principalURL != "" {
+			st2, data2, base2, err2 := doDAV("PROPFIND", principalURL, "0", propfindHome)
+			if err2 == nil && (st2 == http.StatusMultiStatus || st2 == http.StatusOK) {
+				if ms2, err := parseDAVMultiStatus(data2); err == nil {
+					for _, resp := range ms2.Responses {
+						if h := resp.AddressbookHomeHref(); h != "" {
+							homeURL = resolveDAVHref(base2, h)
+							break
+						}
+					}
+				}
+			}
+		}
+
+		if len(books) == 0 && homeURL != "" {
+			st3, data3, base3, err3 := doDAV("PROPFIND", homeURL, "1", propfindBooks)
+			if err3 == nil && (st3 == http.StatusMultiStatus || st3 == http.StatusOK) {
+				if ms3, err := parseDAVMultiStatus(data3); err == nil {
+					for _, resp := range ms3.Responses {
+						if resp.IsAddressbook() {
+							books = append(books, bookInfo{
+								URL:  resolveDAVHref(base3, resp.Href),
+								Name: resp.DisplayName(),
+							})
+						}
+					}
+				}
+			}
+		}
+
+		if len(books) == 0 {
+			lastErr = fmt.Errorf("未在 %s 发现 CardDAV 通讯录集合", baseURL)
+			continue
+		}
+
+		var records []remoteContactRecord
+		for _, book := range books {
+			bookGroup := strings.TrimSpace(book.Name)
+			if bookGroup == "" {
+				bookGroup = "CardDAV 通讯录"
+			}
+			stR, dataR, bookBase, errR := doDAV("REPORT", book.URL, "1", reportQuery)
+			if errR == nil && (stR == http.StatusMultiStatus || stR == http.StatusOK) {
+				if msR, err := parseDAVMultiStatus(dataR); err == nil {
+					for _, resp := range msR.Responses {
+						if vcard := resp.AddressData(); vcard != "" {
+							records = append(records, ParseVCard(vcard, bookGroup)...)
+						}
+					}
+					continue
+				}
+			}
+
+			// Fallback for minimal CardDAV servers that don't support addressbook-query REPORT:
+			// list .vcf files via PROPFIND Depth: 1 and GET each card.
+			stL, dataL, listBase, errL := doDAV("PROPFIND", book.URL, "1", propfindBooks)
+			if errL != nil || (stL != http.StatusMultiStatus && stL != http.StatusOK) {
+				_ = bookBase
+				continue
+			}
+			if msL, err := parseDAVMultiStatus(dataL); err == nil {
+				for _, resp := range msL.Responses {
+					if resp.IsAddressbook() || strings.HasSuffix(resp.Href, "/") {
+						continue
+					}
+					cardURL := resolveDAVHref(listBase, resp.Href)
+					stG, cardBytes, _, errG := doDAV("GET", cardURL, "", "")
+					if errG == nil && stG == http.StatusOK {
+						records = append(records, ParseVCard(string(cardBytes), bookGroup)...)
+					}
+				}
+			}
+		}
+
+		return records, baseURL, nil
+	}
+
+	if lastErr != nil {
+		return nil, "", fmt.Errorf("未检测到可用的 CardDAV 通讯录服务（%v）。如该邮箱支持 CardDAV，可在「账号管理 → 二次设置」手动填写 CardDAV 地址；也可在通讯录中点击「从历史邮件提取」", lastErr)
+	}
+	return nil, "", errors.New("未检测到可用的 CardDAV 通讯录服务")
+}
+
+// ============================================================================
+// Minimal DAV XML helpers
+// ============================================================================
+
+type davMultiStatus struct {
+	Responses []davResponse `xml:"response"`
+}
+
+type davResponse struct {
+	Href      string        `xml:"href"`
+	PropStats []davPropStat `xml:"propstat"`
+}
+
+type davPropStat struct {
+	Status string  `xml:"status"`
+	Prop   davProp `xml:"prop"`
+}
+
+type davProp struct {
+	DisplayName          string      `xml:"displayname"`
+	CurrentUserPrincipal *davHrefBox `xml:"current-user-principal"`
+	AddressbookHomeSet   *davHrefBox `xml:"addressbook-home-set"`
+	ResourceType         *davResType `xml:"resourcetype"`
+	AddressData          string      `xml:"address-data"`
+}
+
+type davHrefBox struct {
+	Href string `xml:"href"`
+}
+
+type davResType struct {
+	Addressbook *struct{} `xml:"addressbook"`
+}
+
+func (r davResponse) okProps() []davProp {
+	var out []davProp
+	for _, ps := range r.PropStats {
+		if ps.Status == "" || strings.Contains(ps.Status, " 200 ") {
+			out = append(out, ps.Prop)
+		}
+	}
+	return out
+}
+
+func (r davResponse) IsAddressbook() bool {
+	for _, p := range r.okProps() {
+		if p.ResourceType != nil && p.ResourceType.Addressbook != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (r davResponse) DisplayName() string {
+	for _, p := range r.okProps() {
+		if strings.TrimSpace(p.DisplayName) != "" {
+			return strings.TrimSpace(p.DisplayName)
+		}
+	}
+	return ""
+}
+
+func (r davResponse) PrincipalHref() string {
+	for _, p := range r.okProps() {
+		if p.CurrentUserPrincipal != nil && strings.TrimSpace(p.CurrentUserPrincipal.Href) != "" {
+			return strings.TrimSpace(p.CurrentUserPrincipal.Href)
+		}
+	}
+	return ""
+}
+
+func (r davResponse) AddressbookHomeHref() string {
+	for _, p := range r.okProps() {
+		if p.AddressbookHomeSet != nil && strings.TrimSpace(p.AddressbookHomeSet.Href) != "" {
+			return strings.TrimSpace(p.AddressbookHomeSet.Href)
+		}
+	}
+	return ""
+}
+
+func (r davResponse) AddressData() string {
+	for _, p := range r.okProps() {
+		if strings.TrimSpace(p.AddressData) != "" {
+			return p.AddressData
+		}
+	}
+	return ""
+}
+
+func parseDAVMultiStatus(data []byte) (*davMultiStatus, error) {
+	var ms davMultiStatus
+	if err := xml.Unmarshal(data, &ms); err != nil {
+		return nil, fmt.Errorf("解析 CardDAV XML 失败: %w", err)
+	}
+	return &ms, nil
+}
+
+func resolveDAVHref(baseStr, href string) string {
+	href = strings.TrimSpace(href)
+	if href == "" {
+		return baseStr
+	}
+	base, err := url.Parse(baseStr)
+	if err != nil {
+		return href
+	}
+	ref, err := url.Parse(href)
+	if err != nil {
+		return href
+	}
+	return base.ResolveReference(ref).String()
+}
+
+// ============================================================================
+// vCard 2.1 / 3.0 / 4.0 Parser
+// ============================================================================
+
+// ParseVCard extracts contact records (one per EMAIL property) from a vCard payload.
+func ParseVCard(raw, defaultGroup string) []remoteContactRecord {
+	unfolded := unfoldVCardLines(raw)
+	lines := strings.Split(unfolded, "\n")
+
+	var fn, structuredName, org, title, note, category string
+	var emails []string
+	var phones []string
+
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		colon := strings.IndexByte(line, ':')
+		if colon <= 0 {
+			continue
+		}
+		head := line[:colon]
+		val := line[colon+1:]
+
+		// Strip optional item group prefix like "item1.EMAIL"
+		parts := strings.Split(head, ";")
+		propName := strings.ToUpper(strings.TrimSpace(parts[0]))
+		if dot := strings.LastIndexByte(propName, '.'); dot >= 0 {
+			propName = propName[dot+1:]
+		}
+
+		var charsetName string
+		isQP := false
+		for _, param := range parts[1:] {
+			kv := strings.SplitN(param, "=", 2)
+			k := strings.ToUpper(strings.TrimSpace(kv[0]))
+			v := ""
+			if len(kv) == 2 {
+				v = strings.ToUpper(strings.Trim(strings.TrimSpace(kv[1]), `"`))
+			}
+			if k == "ENCODING" && (v == "QUOTED-PRINTABLE" || v == "QP") {
+				isQP = true
+			} else if k == "QUOTED-PRINTABLE" {
+				isQP = true
+			} else if k == "CHARSET" {
+				charsetName = v
+			}
+		}
+
+		val = decodeVCardValue(val, isQP, charsetName)
+		val = unescapeVCardText(val)
+
+		switch propName {
+		case "FN":
+			if fn == "" && val != "" {
+				fn = val
+			}
+		case "N":
+			if structuredName == "" && val != "" {
+				// N:Family;Given;Additional;Prefix;Suffix
+				nParts := strings.Split(val, ";")
+				var fam, giv string
+				if len(nParts) > 0 {
+					fam = strings.TrimSpace(nParts[0])
+				}
+				if len(nParts) > 1 {
+					giv = strings.TrimSpace(nParts[1])
+				}
+				if fam != "" && giv != "" {
+					if isASCIIString(fam) && isASCIIString(giv) {
+						structuredName = giv + " " + fam
+					} else {
+						structuredName = fam + giv
+					}
+				} else if fam != "" {
+					structuredName = fam
+				} else if giv != "" {
+					structuredName = giv
+				}
+			}
+		case "EMAIL":
+			if strings.TrimSpace(val) != "" {
+				emails = append(emails, strings.TrimSpace(val))
+			}
+		case "ORG":
+			if org == "" {
+				org = strings.TrimSpace(strings.Trim(strings.ReplaceAll(val, ";", " "), " "))
+			}
+		case "TITLE":
+			if title == "" {
+				title = strings.TrimSpace(val)
+			}
+		case "TEL":
+			if strings.TrimSpace(val) != "" && len(phones) < 2 {
+				phones = append(phones, strings.TrimSpace(val))
+			}
+		case "NOTE":
+			if note == "" {
+				note = strings.TrimSpace(val)
+			}
+		case "CATEGORIES":
+			if category == "" {
+				cats := strings.Split(val, ",")
+				if len(cats) > 0 {
+					category = strings.TrimSpace(cats[0])
+				}
+			}
+		}
+	}
+
+	if len(emails) == 0 {
+		return nil
+	}
+	name := fn
+	if name == "" {
+		name = structuredName
+	}
+	group := category
+	if group == "" && org != "" {
+		group = org
+	}
+	if group == "" {
+		group = defaultGroup
+	}
+
+	var noteParts []string
+	if org != "" {
+		noteParts = append(noteParts, org)
+	}
+	if title != "" {
+		noteParts = append(noteParts, title)
+	}
+	if len(phones) > 0 {
+		noteParts = append(noteParts, "电话: "+strings.Join(phones, ", "))
+	}
+	if note != "" {
+		noteParts = append(noteParts, note)
+	}
+	notes := strings.Join(noteParts, " | ")
+
+	out := make([]remoteContactRecord, 0, len(emails))
+	for _, em := range emails {
+		out = append(out, remoteContactRecord{
+			Name:      name,
+			Email:     em,
+			GroupName: group,
+			Notes:     notes,
+		})
+	}
+	return out
+}
+
+func unfoldVCardLines(raw string) string {
+	s := strings.ReplaceAll(raw, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	// Unfold soft line breaks for Quoted-Printable ("=\n") as well as standard RFC 6350 folding ("\n " / "\n\t")
+	s = strings.ReplaceAll(s, "=\n", "")
+	s = strings.ReplaceAll(s, "\n ", "")
+	s = strings.ReplaceAll(s, "\n\t", "")
+	return s
+}
+
+func decodeVCardValue(val string, isQP bool, charsetName string) string {
+	var raw []byte
+	if isQP {
+		raw = decodeQuotedPrintableBytes(val)
+	} else {
+		raw = []byte(val)
+	}
+
+	var enc encoding.Encoding
+	switch strings.ToLower(strings.TrimSpace(charsetName)) {
+	case "", "utf-8", "utf8", "us-ascii", "ascii":
+		return string(raw)
+	case "gb18030", "gb2312", "cp936":
+		enc = simplifiedchinese.GB18030
+	case "gbk":
+		enc = simplifiedchinese.GBK
+	case "big5":
+		enc = traditionalchinese.Big5
+	case "iso-8859-1", "latin1":
+		enc = charmap.ISO8859_1
+	case "windows-1252":
+		enc = charmap.Windows1252
+	}
+	if enc == nil {
+		return string(raw)
+	}
+	decoded, err := io.ReadAll(enc.NewDecoder().Reader(bytes.NewReader(raw)))
+	if err != nil {
+		return string(raw)
+	}
+	return string(decoded)
+}
+
+func decodeQuotedPrintableBytes(s string) []byte {
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '=' && i+2 < len(s) {
+			hi := hexVal(s[i+1])
+			lo := hexVal(s[i+2])
+			if hi >= 0 && lo >= 0 {
+				out = append(out, byte((hi<<4)|lo))
+				i += 2
+				continue
+			}
+		}
+		out = append(out, s[i])
+	}
+	return out
+}
+
+func hexVal(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10
+	default:
+		return -1
+	}
+}
+
+func unescapeVCardText(s string) string {
+	r := strings.NewReplacer(`\,`, `,`, `\;`, `;`, `\n`, " ", `\N`, " ", `\\`, `\`)
+	return strings.TrimSpace(r.Replace(s))
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 128 {
+			return false
+		}
+	}
+	return true
+}
+
+func trimErrSnippet(b []byte) string {
+	s := strings.TrimSpace(string(b))
+	if len(s) > 220 {
+		return s[:220] + "…"
+	}
+	return s
+}

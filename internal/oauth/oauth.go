@@ -172,6 +172,7 @@ func (m *Manager) oauth2Config(providerID, baseURL string) (*oauth2.Config, erro
 			RedirectURL:  pc.RedirectURI,
 			Scopes: []string{
 				"https://mail.google.com/",
+				"https://www.googleapis.com/auth/contacts.readonly",
 				"openid",
 				"email",
 				"profile",
@@ -246,7 +247,13 @@ func (m *Manager) StartAuth(providerID, accountID, baseURL string) (string, erro
 	if providerID == "gmail" {
 		opts = append(opts, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"))
 	} else if providerID == "outlook" {
-		opts = append(opts, oauth2.SetAuthURLParam("prompt", "select_account"))
+		// Request multi-resource consent (IMAP/SMTP + Microsoft Graph Contacts.Read) at authorize time.
+		// Entra ID issues a refresh token valid for both resources, while the initial access token covers Outlook mail.
+		fullScopes := append(append([]string{}, oc.Scopes...), "https://graph.microsoft.com/Contacts.Read")
+		opts = append(opts,
+			oauth2.SetAuthURLParam("prompt", "select_account"),
+			oauth2.SetAuthURLParam("scope", strings.Join(fullScopes, " ")),
+		)
 	}
 
 	return oc.AuthCodeURL(state, opts...), nil
@@ -372,6 +379,82 @@ func (m *Manager) EnsureAccessToken(ctx context.Context, acc *db.Account) (strin
 	acc.TokenExpiry = &expiry
 
 	return newTok.AccessToken, nil
+}
+
+// EnsureGraphAccessToken exchanges an Outlook account's stored refresh token for a
+// Microsoft Graph access token scoped to the requested Graph permissions (e.g. Contacts.Read),
+// without overwriting the account's Outlook IMAP/SMTP access token.
+func (m *Manager) EnsureGraphAccessToken(ctx context.Context, acc *db.Account, graphScopes ...string) (string, error) {
+	if acc == nil || acc.Provider != "outlook" {
+		return "", errors.New("仅支持 Outlook / Microsoft 365 账号获取 Graph Token")
+	}
+	refreshToken, err := m.vault.Decrypt(acc.RefreshTokenEnc)
+	if err != nil || refreshToken == "" {
+		return "", errors.New("OAuth Refresh Token 缺失，请重新授权该 Outlook 账号")
+	}
+
+	oc, err := m.oauth2Config("outlook", "")
+	if err != nil {
+		return "", err
+	}
+	if len(graphScopes) == 0 {
+		graphScopes = []string{"https://graph.microsoft.com/Contacts.Read"}
+	}
+
+	form := url.Values{}
+	form.Set("client_id", oc.ClientID)
+	if oc.ClientSecret != "" {
+		form.Set("client_secret", oc.ClientSecret)
+	}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", refreshToken)
+	form.Set("scope", "offline_access "+strings.Join(graphScopes, " "))
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, oc.Endpoint.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("请求 Microsoft Graph Token 失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	var tokResp struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		Error        string `json:"error"`
+		ErrorDesc    string `json:"error_description"`
+	}
+	_ = json.Unmarshal(bodyBytes, &tokResp)
+
+	if resp.StatusCode != http.StatusOK || tokResp.AccessToken == "" {
+		msg := tokResp.ErrorDesc
+		if msg == "" {
+			msg = tokResp.Error
+		}
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		return "", fmt.Errorf("获取 Microsoft Graph 通讯录授权失败（可能需要重新授权以授予 Contacts.Read 权限）: %s", msg)
+	}
+
+	// Persist rotated refresh token if Microsoft returned a new one
+	if tokResp.RefreshToken != "" && tokResp.RefreshToken != refreshToken {
+		if refEnc, err := m.vault.Encrypt(tokResp.RefreshToken); err == nil {
+			exp := time.Now().Add(50 * time.Minute)
+			if acc.TokenExpiry != nil {
+				exp = *acc.TokenExpiry
+			}
+			_ = m.store.UpdateAccountTokens(acc.ID, acc.AccessTokenEnc, refEnc, exp)
+			acc.RefreshTokenEnc = refEnc
+		}
+	}
+	return tokResp.AccessToken, nil
 }
 
 // extractProfileFromToken reads email & name from OIDC id_token JWT claims, with userinfo fallback.

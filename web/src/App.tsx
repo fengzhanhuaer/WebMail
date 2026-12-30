@@ -627,12 +627,15 @@ export default function App() {
           showToast('正在后台同步邮箱…');
         }}
         onOpenOAuthSettings={() => openSettingsAt('oauth')}
+        onContactsChanged={(list) => setContacts(list)}
       />
 
       <ContactsModal
         open={contactsOpen}
+        accounts={accounts}
         onClose={() => setContactsOpen(false)}
         onComposeTo={handleComposeToContact}
+        onManageAccount={(acc) => setManagingAccount(acc)}
         onContactsChanged={(list) => setContacts(list)}
         onToast={showToast}
       />

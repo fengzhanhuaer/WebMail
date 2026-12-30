@@ -44,6 +44,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [smtpHost, setSmtpHost] = useState('');
   const [smtpPort, setSmtpPort] = useState(465);
   const [smtpSecurity, setSmtpSecurity] = useState<SecurityMode>('tls');
+  const [carddavUrl, setCarddavUrl] = useState('');
+  const [qiyeRegion, setQiyeRegion] = useState<'default' | 'hz'>('default');
   const [requiresImapId, setRequiresImapId] = useState(false);
 
   const [testing, setTesting] = useState(false);
@@ -73,9 +75,24 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     setSmtpHost(p.smtpHost);
     setSmtpPort(p.smtpPort);
     setSmtpSecurity(p.smtpSecurity);
+    setCarddavUrl(p.carddavUrl || '');
+    setQiyeRegion('default');
     setRequiresImapId(p.requiresImapId);
     setShowAdvanced(p.id === 'custom');
     setStatusMsg(null);
+  };
+
+  const applyQiye163Region = (region: 'default' | 'hz') => {
+    setQiyeRegion(region);
+    if (region === 'hz') {
+      setImapHost('imaphz.qiye.163.com');
+      setSmtpHost('smtphz.qiye.163.com');
+      setCarddavUrl('https://contactshz.qiye.163.com/');
+    } else {
+      setImapHost('imap.qiye.163.com');
+      setSmtpHost('smtp.qiye.163.com');
+      setCarddavUrl('https://contacts.qiye.163.com/');
+    }
   };
 
   const handleOAuthConnect = async () => {
@@ -104,6 +121,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     smtpHost: smtpHost.trim(),
     smtpPort: Number(smtpPort),
     smtpSecurity,
+    carddavUrl: carddavUrl.trim(),
     requiresImapId,
   });
 
@@ -150,12 +168,12 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       open={open}
       onClose={onClose}
       title="添加邮箱账号"
-      subtitle="内置 Outlook、Gmail、QQ、网易 163 预设，支持 OAuth 2.0 与 IMAP/SMTP 授权码"
+      subtitle="内置 Outlook、Gmail、QQ、网易 163 与网易企业邮预设，支持 OAuth 2.0 与 IMAP/SMTP/CardDAV"
       widthClass="w-[min(680px,95vw)]"
     >
       <div className="p-5 space-y-5">
         {/* Provider Selector Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           {presets.map((p) => {
             const active = p.id === selectedId;
             return (
@@ -163,14 +181,14 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 key={p.id}
                 type="button"
                 onClick={() => applyPreset(p)}
-                className="p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col gap-1.5"
+                className="p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2"
                 style={{
                   borderColor: active ? p.color : 'var(--border-subtle)',
                   background: active ? `${p.color}14` : 'var(--bg-app)',
                 }}
               >
-                <span className="w-3 h-3 rounded-full" style={{ background: p.color }} />
-                <span className="text-xs font-semibold leading-tight">
+                <span className="w-3 h-3 rounded-full shrink-0" style={{ background: p.color }} />
+                <span className="text-xs font-semibold leading-tight truncate">
                   {p.id === 'outlook'
                     ? 'Outlook'
                     : p.id === 'gmail'
@@ -179,12 +197,44 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                         ? 'QQ 邮箱'
                         : p.id === '163'
                           ? '网易 163'
-                          : '自定义'}
+                          : p.id === 'qiye163'
+                            ? '网易企业邮'
+                            : '自定义 IMAP'}
                 </span>
               </button>
             );
           })}
         </div>
+
+        {/* Region Switcher for NetEase Enterprise Mail */}
+        {selectedId === 'qiye163' && (
+          <div className="flex items-center gap-2 p-1 rounded-xl" style={{ background: 'var(--bg-app)' }}>
+            <button
+              type="button"
+              onClick={() => applyQiye163Region('default')}
+              className="flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+              style={{
+                background: qiyeRegion === 'default' ? 'var(--bg-surface)' : 'transparent',
+                color: qiyeRegion === 'default' ? 'var(--accent)' : 'var(--text-secondary)',
+                boxShadow: qiyeRegion === 'default' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
+              }}
+            >
+              华北 / 通用节点 (qiye.163.com)
+            </button>
+            <button
+              type="button"
+              onClick={() => applyQiye163Region('hz')}
+              className="flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+              style={{
+                background: qiyeRegion === 'hz' ? 'var(--bg-surface)' : 'transparent',
+                color: qiyeRegion === 'hz' ? 'var(--accent)' : 'var(--text-secondary)',
+                boxShadow: qiyeRegion === 'hz' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
+              }}
+            >
+              华东 / 杭州节点 (hz.qiye.163.com)
+            </button>
+          </div>
+        )}
 
         {/* Auth Method Toggle when provider supports both OAuth2 and App Password */}
         {isOAuthProvider && (

@@ -7,6 +7,7 @@ import type {
   MessageDetail,
   MessageSummary,
   ProviderPreset,
+  RemoteContactSyncResult,
   RemoteImageRuleKind,
   RemoteImageWhitelistResponse,
   SettingsData,
@@ -217,6 +218,19 @@ export const api = {
       '/api/contacts/import-from-mail',
       { method: 'POST' }
     ),
+  syncRemoteContacts: (accountId?: string) =>
+    request<{
+      ok: boolean;
+      results: RemoteContactSyncResult[];
+      totalFetched: number;
+      totalAdded: number;
+      totalUpdated: number;
+      contacts: Contact[];
+      groups: string[];
+    }>('/api/contacts/sync-remote', {
+      method: 'POST',
+      body: JSON.stringify(accountId ? { accountId } : {}),
+    }),
 
   // Logs
   listLogs: (params?: { level?: string; category?: string; limit?: number }) => {

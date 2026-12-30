@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"mime"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -28,6 +29,12 @@ type ClientService struct {
 	Vault        *crypto.Vault
 	OAuth        *oauth.Manager
 	RemoteImages *RemoteImageService
+
+	// Optional overrides for unit-testing remote contacts synchronization
+	ContactsHTTPClient    *http.Client
+	GooglePeopleBaseURL   string
+	MicrosoftGraphBaseURL string
+	GraphTokenOverride    string
 }
 
 // ConnectIMAP establishes an authenticated IMAP connection for an account.

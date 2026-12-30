@@ -25,10 +25,11 @@ type Preset struct {
 	IMAPHost      string       `json:"imapHost"`
 	IMAPPort      int          `json:"imapPort"`
 	IMAPSecurity  SecurityMode `json:"imapSecurity"`
-	SMTPHost      string       `json:"smtpHost"`
-	SMTPPort      int          `json:"smtpPort"`
-	SMTPSecurity  SecurityMode `json:"smtpSecurity"`
-	AuthMethods   []AuthMethod `json:"authMethods"`
+	SMTPHost       string       `json:"smtpHost"`
+	SMTPPort       int          `json:"smtpPort"`
+	SMTPSecurity   SecurityMode `json:"smtpSecurity"`
+	CardDAVURL     string       `json:"carddavUrl,omitempty"`
+	AuthMethods    []AuthMethod `json:"authMethods"`
 	DefaultAuth   AuthMethod   `json:"defaultAuth"`
 	RequiresIMAPID bool        `json:"requiresImapId"` // Mandatory for 163/126 (RFC 2971 ID)
 	GuideTitle    string       `json:"guideTitle"`
@@ -125,6 +126,29 @@ func Presets() []Preset {
 				"若是 126.com 或 yeah.net 邮箱，只需将 IMAP/SMTP 主机中的 163 替换为 126 或 yeah 即可。",
 			},
 			HelpURL: "https://mail.163.com/",
+		},
+		{
+			ID:             "qiye163",
+			Name:           "网易企业邮箱",
+			Color:          "#C8161D",
+			Domains:        []string{},
+			IMAPHost:       "imap.qiye.163.com",
+			IMAPPort:       993,
+			IMAPSecurity:   SecurityTLS,
+			SMTPHost:       "smtp.qiye.163.com",
+			SMTPPort:       465,
+			SMTPSecurity:   SecurityTLS,
+			CardDAVURL:     "https://contacts.qiye.163.com/",
+			AuthMethods:    []AuthMethod{AuthPassword},
+			DefaultAuth:    AuthPassword,
+			RequiresIMAPID: true,
+			GuideTitle:     "网易企业邮箱接入说明（支持华北/华东节点与 CardDAV 通讯录）",
+			GuideSteps: []string{
+				"登录网页版网易企业邮箱（qiye.163.com），进入「设置 → 客户端授权码（或邮箱设置 → POP3/SMTP/IMAP）」开启客户端服务并生成专属客户端授权码。",
+				"华北/通用区使用 imap.qiye.163.com / smtp.qiye.163.com（CardDAV：contacts.qiye.163.com）；华东（杭州）区请一键切换为 imaphz.qiye.163.com / smtphz.qiye.163.com（CardDAV：contactshz.qiye.163.com）。",
+				"已内置 RFC 2971 IMAP ID 握手、GB18030/GBK 中文解码及 CardDAV 远程通讯录自动同步。",
+			},
+			HelpURL: "https://qiye.163.com/",
 		},
 		{
 			ID:           "custom",

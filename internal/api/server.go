@@ -82,6 +82,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/contacts/{id}", s.requireAuth(s.handleUpdateContact))
 	mux.HandleFunc("DELETE /api/contacts/{id}", s.requireAuth(s.handleDeleteContact))
 	mux.HandleFunc("POST /api/contacts/import-from-mail", s.requireAuth(s.handleImportContactsFromMail))
+	mux.HandleFunc("POST /api/contacts/sync-remote", s.requireAuth(s.handleSyncRemoteContacts))
 
 	mux.HandleFunc("GET /api/drafts", s.requireAuth(s.handleListDrafts))
 	mux.HandleFunc("POST /api/drafts", s.requireAuth(s.handleSaveDraft))
