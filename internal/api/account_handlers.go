@@ -358,6 +358,23 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"authUrl": authURL})
 }
 
+func (s *Server) handleOAuthTest(w http.ResponseWriter, r *http.Request) {
+	prov := r.PathValue("provider")
+	var body struct {
+		TenantID string `json:"tenantId"`
+	}
+	_ = decodeJSON(r, &body)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	report, err := s.OAuth.TestConnectivity(ctx, prov, body.TenantID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	prov := r.PathValue("provider")
 	if errDesc := r.URL.Query().Get("error_description"); errDesc != "" {

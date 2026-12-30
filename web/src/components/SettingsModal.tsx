@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, KeyRound, Lock, RefreshCw, Shield } from 'lucide-react';
+import { Check, CheckCircle2, Copy, KeyRound, Loader2, Lock, RefreshCw, Shield, Wifi, XCircle } from 'lucide-react';
 import type { SettingsData } from '../types/mail';
 import { api } from '../lib/api';
 import { ModalDialog } from './ModalDialog';
@@ -33,6 +33,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
   const [saving, setSaving] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [testingProv, setTestingProv] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<
+    Record<
+      string,
+      {
+        allOk: boolean;
+        proxyDetected?: string;
+        checks: Array<{ name: string; target: string; ok: boolean; latencyMs: number; detail?: string }>;
+      }
+    >
+  >({});
+
+  const handleTestOAuth = async (prov: 'outlook' | 'gmail') => {
+    setTestingProv(prov);
+    setMessage(null);
+    try {
+      const res = await api.testOAuth(prov, prov === 'outlook' ? { tenantId: outlookTenantId } : undefined);
+      setTestResults((prev) => ({ ...prev, [prov]: res }));
+    } catch (err: any) {
+      setMessage({ type: 'err', text: err.message || '连通性测试失败' });
+    } finally {
+      setTestingProv(null);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -148,16 +172,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
           <form onSubmit={handleSaveOAuth} className="space-y-4">
             {/* Outlook OAuth Card */}
             <div className="p-4 rounded-xl border space-y-3" style={{ background: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-[#0078D4]" />
                   Outlook / Microsoft 365 (Azure Entra ID)
                 </h3>
-                {settings?.oauth.outlook.configured && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 font-medium">
-                    已启用
-                  </span>
-                )}
+                <div className="flex items-center gap-2">
+                  {settings?.oauth.outlook.configured && (
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 font-medium">
+                      已启用
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={testingProv !== null}
+                    onClick={() => handleTestOAuth('outlook')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-60"
+                    style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+                  >
+                    {testingProv === 'outlook' ? <Loader2 size={12} className="animate-spin" /> : <Wifi size={12} />}
+                    <span>{testingProv === 'outlook' ? '测试中…' : '测试连通性'}</span>
+                  </button>
+                </div>
               </div>
 
               {settings && (
@@ -212,20 +248,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                   />
                 </div>
               </div>
+
+              {testResults.outlook && <ConnectivityBox result={testResults.outlook} />}
             </div>
 
             {/* Gmail OAuth Card */}
             <div className="p-4 rounded-xl border space-y-3" style={{ background: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-[#EA4335]" />
                   Gmail (Google Cloud OAuth 2.0)
                 </h3>
-                {settings?.oauth.gmail.configured && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 font-medium">
-                    已启用
-                  </span>
-                )}
+                <div className="flex items-center gap-2">
+                  {settings?.oauth.gmail.configured && (
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 font-medium">
+                      已启用
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={testingProv !== null}
+                    onClick={() => handleTestOAuth('gmail')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-60"
+                    style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+                  >
+                    {testingProv === 'gmail' ? <Loader2 size={12} className="animate-spin" /> : <Wifi size={12} />}
+                    <span>{testingProv === 'gmail' ? '测试中…' : '测试连通性'}</span>
+                  </button>
+                </div>
               </div>
 
               {settings && (
@@ -270,6 +320,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                   />
                 </div>
               </div>
+
+              {testResults.gmail && <ConnectivityBox result={testResults.gmail} />}
             </div>
 
             <div className="flex justify-end">
@@ -393,6 +445,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
     </ModalDialog>
   );
 };
+
+const ConnectivityBox: React.FC<{
+  result: {
+    allOk: boolean;
+    proxyDetected?: string;
+    checks: Array<{ name: string; target: string; ok: boolean; latencyMs: number; detail?: string }>;
+  };
+}> = ({ result }) => (
+  <div
+    className="p-2.5 rounded-lg border text-[11.5px] space-y-1.5 select-text"
+    style={{
+      background: 'var(--bg-surface)',
+      borderColor: result.allOk ? 'rgba(22,163,74,0.35)' : 'rgba(239,68,68,0.35)',
+    }}
+  >
+    <div className="flex items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+      <span>容器网络探测结果</span>
+      <span>当前代理：{result.proxyDetected || '无'}</span>
+    </div>
+    {result.checks.map((ch, idx) => (
+      <div key={idx} className="flex items-start gap-2">
+        {ch.ok ? (
+          <CheckCircle2 size={14} className="text-emerald-500 shrink-0 mt-0.5" />
+        ) : (
+          <XCircle size={14} className="text-red-500 shrink-0 mt-0.5" />
+        )}
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">{ch.name}</span>
+            <span style={{ color: 'var(--text-muted)' }}>{ch.latencyMs} ms</span>
+          </div>
+          <div className="text-[11px] break-all" style={{ color: ch.ok ? 'var(--text-secondary)' : '#ef4444' }}>
+            {ch.detail}
+          </div>
+        </div>
+      </div>
+    ))}
+  </div>
+);
 
 const TabBtn: React.FC<{
   active: boolean;

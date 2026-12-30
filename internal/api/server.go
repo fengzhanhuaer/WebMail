@@ -52,6 +52,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/accounts/{id}/sync", s.requireAuth(s.handleSyncAccount))
 	mux.HandleFunc("POST /api/sync", s.requireAuth(s.handleSyncAll))
 	mux.HandleFunc("GET /api/oauth/{provider}/start", s.requireAuth(s.handleOAuthStart))
+	mux.HandleFunc("POST /api/oauth/{provider}/test", s.requireAuth(s.handleOAuthTest))
 
 	mux.HandleFunc("GET /api/folders/summary", s.requireAuth(s.handleFolderSummary))
 	mux.HandleFunc("GET /api/messages", s.requireAuth(s.handleListMessages))

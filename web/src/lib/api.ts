@@ -84,6 +84,16 @@ export const api = {
     request<{ authUrl: string }>(
       `/api/oauth/${provider}/start${accountId ? `?accountId=${encodeURIComponent(accountId)}` : ''}`
     ),
+  testOAuth: (provider: string, payload?: { tenantId?: string }) =>
+    request<{
+      provider: string;
+      allOk: boolean;
+      proxyDetected?: string;
+      checks: Array<{ name: string; target: string; ok: boolean; latencyMs: number; detail?: string }>;
+    }>(`/api/oauth/${provider}/test`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
 
   // Folders & Messages
   getFolderSummary: () => request<{ unified: UnifiedCounts }>('/api/folders/summary'),

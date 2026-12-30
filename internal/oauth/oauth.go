@@ -4,13 +4,16 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -459,4 +462,152 @@ func BuildCallbackRedirect(status, message string) string {
 		v.Set("msg", message)
 	}
 	return "/?" + v.Encode()
+}
+
+// CheckResult reports one connectivity probe inside TestConnectivity.
+type CheckResult struct {
+	Name      string `json:"name"`
+	Target    string `json:"target"`
+	OK        bool   `json:"ok"`
+	LatencyMs int64  `json:"latencyMs"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// ConnectivityReport summarizes OAuth + IMAP + SMTP reachability from inside the container.
+type ConnectivityReport struct {
+	Provider      string        `json:"provider"`
+	AllOK         bool          `json:"allOk"`
+	ProxyDetected string        `json:"proxyDetected,omitempty"`
+	Checks        []CheckResult `json:"checks"`
+}
+
+// TestConnectivity probes OAuth discovery endpoint, IMAP server, and SMTP server for gmail or outlook.
+func (m *Manager) TestConnectivity(ctx context.Context, providerID, tenantOverride string) (*ConnectivityReport, error) {
+	var oidcURL, imapAddr, smtpAddr string
+	var smtpTLS bool
+
+	switch providerID {
+	case "outlook":
+		tenant := strings.TrimSpace(tenantOverride)
+		if tenant == "" {
+			tenant = m.GetProviderConfig("outlook", "").TenantID
+		}
+		if tenant == "" {
+			tenant = "common"
+		}
+		oidcURL = fmt.Sprintf("https://login.microsoftonline.com/%s/v2.0/.well-known/openid-configuration", tenant)
+		imapAddr = "outlook.office365.com:993"
+		smtpAddr = "smtp.office365.com:587"
+		smtpTLS = false // STARTTLS on 587
+	case "gmail":
+		oidcURL = "https://accounts.google.com/.well-known/openid-configuration"
+		imapAddr = "imap.gmail.com:993"
+		smtpAddr = "smtp.gmail.com:465"
+		smtpTLS = true
+	default:
+		return nil, fmt.Errorf("不支持的 OAuth 服务商: %s", providerID)
+	}
+
+	proxyInfo := detectProxySummary()
+	report := &ConnectivityReport{
+		Provider:      providerID,
+		AllOK:         true,
+		ProxyDetected: proxyInfo,
+		Checks:        make([]CheckResult, 0, 3),
+	}
+
+	// 1. Probe OAuth OIDC Discovery HTTPS endpoint (respects HTTP_PROXY/HTTPS_PROXY)
+	httpCheck := probeHTTPS(ctx, "OAuth 授权服务", oidcURL)
+	report.Checks = append(report.Checks, httpCheck)
+	if !httpCheck.OK {
+		report.AllOK = false
+	}
+
+	// 2. Probe IMAP server TLS connectivity
+	imapCheck := probeTCPOrTLS(ctx, "IMAP 收信服务器", imapAddr, true)
+	report.Checks = append(report.Checks, imapCheck)
+	if !imapCheck.OK {
+		report.AllOK = false
+	}
+
+	// 3. Probe SMTP server connectivity
+	smtpCheck := probeTCPOrTLS(ctx, "SMTP 发信服务器", smtpAddr, smtpTLS)
+	report.Checks = append(report.Checks, smtpCheck)
+	if !smtpCheck.OK {
+		report.AllOK = false
+	}
+
+	if report.AllOK {
+		applog.Info("oauth", fmt.Sprintf("%s 连通性测试全部通过", providerID), fmt.Sprintf("OAuth=%dms IMAP=%dms SMTP=%dms proxy=%s", httpCheck.LatencyMs, imapCheck.LatencyMs, smtpCheck.LatencyMs, proxyInfo))
+	} else {
+		var errs []string
+		for _, ch := range report.Checks {
+			if !ch.OK {
+				errs = append(errs, fmt.Sprintf("%s(%s): %s", ch.Name, ch.Target, ch.Detail))
+			}
+		}
+		applog.Error("oauth", fmt.Sprintf("%s 连通性测试发现异常", providerID), strings.Join(errs, "; "))
+	}
+
+	return report, nil
+}
+
+func probeHTTPS(ctx context.Context, name, targetURL string) CheckResult {
+	start := time.Now()
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return CheckResult{Name: name, Target: targetURL, OK: false, LatencyMs: time.Since(start).Milliseconds(), Detail: err.Error()}
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	ms := time.Since(start).Milliseconds()
+	if err != nil {
+		return CheckResult{Name: name, Target: targetURL, OK: false, LatencyMs: ms, Detail: err.Error()}
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return CheckResult{Name: name, Target: targetURL, OK: true, LatencyMs: ms, Detail: fmt.Sprintf("HTTP %d 正常", resp.StatusCode)}
+	}
+	return CheckResult{Name: name, Target: targetURL, OK: false, LatencyMs: ms, Detail: fmt.Sprintf("HTTP %d（请检查 Tenant ID 或网络）", resp.StatusCode)}
+}
+
+func probeTCPOrTLS(ctx context.Context, name, addr string, useTLS bool) CheckResult {
+	start := time.Now()
+	dialer := &net.Dialer{Timeout: 8 * time.Second}
+	host, _, _ := net.SplitHostPort(addr)
+
+	var conn net.Conn
+	var err error
+	if useTLS {
+		conn, err = tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+	} else {
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
+	}
+	ms := time.Since(start).Milliseconds()
+	if err != nil {
+		return CheckResult{Name: name, Target: addr, OK: false, LatencyMs: ms, Detail: err.Error()}
+	}
+	_ = conn.Close()
+	mode := "TCP"
+	if useTLS {
+		mode = "TLS"
+	}
+	return CheckResult{Name: name, Target: addr, OK: true, LatencyMs: ms, Detail: mode + " 连接正常"}
+}
+
+func detectProxySummary() string {
+	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			if u, err := url.Parse(raw); err == nil && u.Host != "" {
+				return fmt.Sprintf("%s (%s://%s)", key, u.Scheme, u.Host)
+			}
+			return key + " (已设置)"
+		}
+	}
+	return "无（直连）"
 }
