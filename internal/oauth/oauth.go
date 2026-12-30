@@ -466,11 +466,14 @@ func BuildCallbackRedirect(status, message string) string {
 
 // CheckResult reports one connectivity probe inside TestConnectivity.
 type CheckResult struct {
-	Name      string `json:"name"`
-	Target    string `json:"target"`
-	OK        bool   `json:"ok"`
-	LatencyMs int64  `json:"latencyMs"`
-	Detail    string `json:"detail,omitempty"`
+	Name        string   `json:"name"`
+	Target      string   `json:"target"`
+	OK          bool     `json:"ok"`
+	LatencyMs   int64    `json:"latencyMs"`
+	ResolvedIPs []string `json:"resolvedIps,omitempty"`
+	RemoteAddr  string   `json:"remoteAddr,omitempty"`
+	IsFakeIP    bool     `json:"isFakeIp,omitempty"`
+	Detail      string   `json:"detail,omitempty"`
 }
 
 // ConnectivityReport summarizes OAuth + IMAP + SMTP reachability from inside the container.
@@ -478,6 +481,7 @@ type ConnectivityReport struct {
 	Provider      string        `json:"provider"`
 	AllOK         bool          `json:"allOk"`
 	ProxyDetected string        `json:"proxyDetected,omitempty"`
+	DNSServers    []string      `json:"dnsServers,omitempty"`
 	Checks        []CheckResult `json:"checks"`
 }
 
@@ -509,10 +513,12 @@ func (m *Manager) TestConnectivity(ctx context.Context, providerID, tenantOverri
 	}
 
 	proxyInfo := detectProxySummary()
+	dnsServers := readSystemDNSServers()
 	report := &ConnectivityReport{
 		Provider:      providerID,
 		AllOK:         true,
 		ProxyDetected: proxyInfo,
+		DNSServers:    dnsServers,
 		Checks:        make([]CheckResult, 0, 3),
 	}
 
@@ -537,16 +543,18 @@ func (m *Manager) TestConnectivity(ctx context.Context, providerID, tenantOverri
 		report.AllOK = false
 	}
 
+	dnsText := strings.Join(dnsServers, ",")
 	if report.AllOK {
-		applog.Info("oauth", fmt.Sprintf("%s 连通性测试全部通过", providerID), fmt.Sprintf("OAuth=%dms IMAP=%dms SMTP=%dms proxy=%s", httpCheck.LatencyMs, imapCheck.LatencyMs, smtpCheck.LatencyMs, proxyInfo))
+		applog.Info("oauth", fmt.Sprintf("%s 连通性测试全部通过", providerID), fmt.Sprintf("OAuth=%dms(%v) IMAP=%dms(%v) SMTP=%dms(%v) dns=%s proxy=%s",
+			httpCheck.LatencyMs, httpCheck.ResolvedIPs, imapCheck.LatencyMs, imapCheck.ResolvedIPs, smtpCheck.LatencyMs, smtpCheck.ResolvedIPs, dnsText, proxyInfo))
 	} else {
 		var errs []string
 		for _, ch := range report.Checks {
 			if !ch.OK {
-				errs = append(errs, fmt.Sprintf("%s(%s): %s", ch.Name, ch.Target, ch.Detail))
+				errs = append(errs, fmt.Sprintf("%s(%s ips=%v): %s", ch.Name, ch.Target, ch.ResolvedIPs, ch.Detail))
 			}
 		}
-		applog.Error("oauth", fmt.Sprintf("%s 连通性测试发现异常", providerID), strings.Join(errs, "; "))
+		applog.Error("oauth", fmt.Sprintf("%s 连通性测试发现异常 (dns=%s proxy=%s)", providerID, dnsText, proxyInfo), strings.Join(errs, "; "))
 	}
 
 	return report, nil
@@ -554,32 +562,52 @@ func (m *Manager) TestConnectivity(ctx context.Context, providerID, tenantOverri
 
 func probeHTTPS(ctx context.Context, name, targetURL string) CheckResult {
 	start := time.Now()
+	u, _ := url.Parse(targetURL)
+	host := ""
+	if u != nil {
+		host = u.Hostname()
+	}
+	ips, fakeIP := resolveHostIPs(ctx, host)
+
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
+	var dialedAddr string
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	baseDial := (&net.Dialer{Timeout: 8 * time.Second}).DialContext
+	tr.DialContext = func(dctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := baseDial(dctx, network, addr)
+		if err == nil && conn != nil {
+			dialedAddr = conn.RemoteAddr().String()
+		}
+		return conn, err
+	}
+	defer tr.CloseIdleConnections()
+
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return CheckResult{Name: name, Target: targetURL, OK: false, LatencyMs: time.Since(start).Milliseconds(), Detail: err.Error()}
+		return CheckResult{Name: name, Target: targetURL, OK: false, LatencyMs: time.Since(start).Milliseconds(), ResolvedIPs: ips, IsFakeIP: fakeIP, Detail: err.Error()}
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: 10 * time.Second, Transport: tr}
 	resp, err := client.Do(req)
 	ms := time.Since(start).Milliseconds()
 	if err != nil {
-		return CheckResult{Name: name, Target: targetURL, OK: false, LatencyMs: ms, Detail: err.Error()}
+		return CheckResult{Name: name, Target: targetURL, OK: false, LatencyMs: ms, ResolvedIPs: ips, RemoteAddr: dialedAddr, IsFakeIP: fakeIP, Detail: err.Error()}
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return CheckResult{Name: name, Target: targetURL, OK: true, LatencyMs: ms, Detail: fmt.Sprintf("HTTP %d 正常", resp.StatusCode)}
+		return CheckResult{Name: name, Target: targetURL, OK: true, LatencyMs: ms, ResolvedIPs: ips, RemoteAddr: dialedAddr, IsFakeIP: fakeIP, Detail: fmt.Sprintf("HTTP %d 正常", resp.StatusCode)}
 	}
-	return CheckResult{Name: name, Target: targetURL, OK: false, LatencyMs: ms, Detail: fmt.Sprintf("HTTP %d（请检查 Tenant ID 或网络）", resp.StatusCode)}
+	return CheckResult{Name: name, Target: targetURL, OK: false, LatencyMs: ms, ResolvedIPs: ips, RemoteAddr: dialedAddr, IsFakeIP: fakeIP, Detail: fmt.Sprintf("HTTP %d（请检查 Tenant ID 或网络）", resp.StatusCode)}
 }
 
 func probeTCPOrTLS(ctx context.Context, name, addr string, useTLS bool) CheckResult {
 	start := time.Now()
 	dialer := &net.Dialer{Timeout: 8 * time.Second}
 	host, _, _ := net.SplitHostPort(addr)
+	ips, fakeIP := resolveHostIPs(ctx, host)
 
 	var conn net.Conn
 	var err error
@@ -590,14 +618,68 @@ func probeTCPOrTLS(ctx context.Context, name, addr string, useTLS bool) CheckRes
 	}
 	ms := time.Since(start).Milliseconds()
 	if err != nil {
-		return CheckResult{Name: name, Target: addr, OK: false, LatencyMs: ms, Detail: err.Error()}
+		return CheckResult{Name: name, Target: addr, OK: false, LatencyMs: ms, ResolvedIPs: ips, IsFakeIP: fakeIP, Detail: err.Error()}
 	}
+	remoteAddr := conn.RemoteAddr().String()
 	_ = conn.Close()
 	mode := "TCP"
 	if useTLS {
 		mode = "TLS"
 	}
-	return CheckResult{Name: name, Target: addr, OK: true, LatencyMs: ms, Detail: mode + " 连接正常"}
+	return CheckResult{Name: name, Target: addr, OK: true, LatencyMs: ms, ResolvedIPs: ips, RemoteAddr: remoteAddr, IsFakeIP: fakeIP, Detail: mode + " 连接正常"}
+}
+
+func resolveHostIPs(ctx context.Context, host string) ([]string, bool) {
+	if host == "" {
+		return nil, false
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupHost(lookupCtx, host)
+	if err != nil || len(ips) == 0 {
+		return nil, false
+	}
+	fake := false
+	for _, s := range ips {
+		if isFakeIPAddr(s) {
+			fake = true
+		}
+	}
+	if len(ips) > 4 {
+		ips = ips[:4]
+	}
+	return ips, fake
+}
+
+// isFakeIPAddr checks RFC 2544 benchmark range 198.18.0.0/15 (used by Clash/Mihomo/Sing-box Fake-IP)
+// and fc00::/7 or fdfe::/16 common IPv6 fake-ip pools.
+func isFakeIPAddr(ipStr string) bool {
+	ip := net.ParseIP(ipStr)
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)
+	}
+	return len(ip) == net.IPv6len && ip[0] == 0xfc && ip[1] == 0x00
+}
+
+func readSystemDNSServers() []string {
+	b, err := os.ReadFile("/etc/resolv.conf")
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "nameserver ") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				out = append(out, fields[1])
+			}
+		}
+	}
+	return out
 }
 
 func detectProxySummary() string {

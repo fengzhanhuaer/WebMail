@@ -89,7 +89,17 @@ export const api = {
       provider: string;
       allOk: boolean;
       proxyDetected?: string;
-      checks: Array<{ name: string; target: string; ok: boolean; latencyMs: number; detail?: string }>;
+      dnsServers?: string[];
+      checks: Array<{
+        name: string;
+        target: string;
+        ok: boolean;
+        latencyMs: number;
+        resolvedIps?: string[];
+        remoteAddr?: string;
+        isFakeIp?: boolean;
+        detail?: string;
+      }>;
     }>(`/api/oauth/${provider}/test`, {
       method: 'POST',
       body: JSON.stringify(payload || {}),

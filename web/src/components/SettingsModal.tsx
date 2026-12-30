@@ -40,7 +40,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
       {
         allOk: boolean;
         proxyDetected?: string;
-        checks: Array<{ name: string; target: string; ok: boolean; latencyMs: number; detail?: string }>;
+        dnsServers?: string[];
+        checks: Array<{
+          name: string;
+          target: string;
+          ok: boolean;
+          latencyMs: number;
+          resolvedIps?: string[];
+          remoteAddr?: string;
+          isFakeIp?: boolean;
+          detail?: string;
+        }>;
       }
     >
   >({});
@@ -450,19 +460,29 @@ const ConnectivityBox: React.FC<{
   result: {
     allOk: boolean;
     proxyDetected?: string;
-    checks: Array<{ name: string; target: string; ok: boolean; latencyMs: number; detail?: string }>;
+    dnsServers?: string[];
+    checks: Array<{
+      name: string;
+      target: string;
+      ok: boolean;
+      latencyMs: number;
+      resolvedIps?: string[];
+      remoteAddr?: string;
+      isFakeIp?: boolean;
+      detail?: string;
+    }>;
   };
 }> = ({ result }) => (
   <div
-    className="p-2.5 rounded-lg border text-[11.5px] space-y-1.5 select-text"
+    className="p-2.5 rounded-lg border text-[11.5px] space-y-2 select-text"
     style={{
       background: 'var(--bg-surface)',
       borderColor: result.allOk ? 'rgba(22,163,74,0.35)' : 'rgba(239,68,68,0.35)',
     }}
   >
-    <div className="flex items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-      <span>容器网络探测结果</span>
-      <span>当前代理：{result.proxyDetected || '无'}</span>
+    <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]" style={{ color: 'var(--text-muted)' }}>
+      <span>DNS：{result.dnsServers?.length ? result.dnsServers.join(', ') : '系统默认'}</span>
+      <span>代理：{result.proxyDetected || '无'}</span>
     </div>
     {result.checks.map((ch, idx) => (
       <div key={idx} className="flex items-start gap-2">
@@ -475,6 +495,17 @@ const ConnectivityBox: React.FC<{
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium">{ch.name}</span>
             <span style={{ color: 'var(--text-muted)' }}>{ch.latencyMs} ms</span>
+          </div>
+          <div className="text-[11px] font-mono flex items-center gap-1.5 flex-wrap" style={{ color: 'var(--text-muted)' }}>
+            <span>
+              解析 IP：{ch.resolvedIps?.length ? ch.resolvedIps.join(', ') : '(解析失败/未获取)'}
+            </span>
+            {ch.isFakeIp && (
+              <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-500 font-sans font-semibold text-[10px]">
+                Fake-IP
+              </span>
+            )}
+            {ch.remoteAddr && <span>→ 连接 {ch.remoteAddr}</span>}
           </div>
           <div className="text-[11px] break-all" style={{ color: ch.ok ? 'var(--text-secondary)' : '#ef4444' }}>
             {ch.detail}
