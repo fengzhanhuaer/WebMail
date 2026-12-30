@@ -138,6 +138,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ targetFolderId }),
     }),
+  markJunk: (id: string, isJunk: boolean) =>
+    request<{ ok: boolean; isJunk: boolean; folderId: string }>(`/api/messages/${id}/junk`, {
+      method: 'POST',
+      body: JSON.stringify({ isJunk }),
+    }),
   deleteMessage: (id: string, permanent = false) =>
     request<{ ok: boolean }>(`/api/messages/${id}${permanent ? '?permanent=1' : ''}`, {
       method: 'DELETE',

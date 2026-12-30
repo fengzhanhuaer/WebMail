@@ -162,6 +162,65 @@ func (s *Server) handleMoveMessage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleMarkJunk(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	msg, err := s.Store.GetMessage(id)
+	if err != nil || msg == nil {
+		writeError(w, http.StatusNotFound, "邮件不存在")
+		return
+	}
+
+	var body struct {
+		IsJunk bool `json:"isJunk"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	targetRole := "inbox"
+	if body.IsJunk {
+		targetRole = "junk"
+	}
+
+	srcFolder, _ := s.Store.GetFolderInAccount(msg.AccountID, msg.FolderID)
+	dstFolder, _ := s.Store.GetFolderByRole(msg.AccountID, targetRole)
+	if dstFolder == nil {
+		if body.IsJunk {
+			writeError(w, http.StatusNotFound, "未找到该邮箱的垃圾邮件文件夹，请先同步文件夹")
+		} else {
+			writeError(w, http.StatusNotFound, "未找到该邮箱的收件箱文件夹")
+		}
+		return
+	}
+	if srcFolder != nil && srcFolder.ID == dstFolder.ID {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "folderId": dstFolder.ID})
+		return
+	}
+
+	acc, _ := s.Store.GetAccount(msg.AccountID)
+	if acc != nil && srcFolder != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		defer cancel()
+		if err := s.Mail.MoveRemoteMessage(ctx, acc, srcFolder, dstFolder, msg.UID); err != nil {
+			applog.Error("imap", "标记垃圾邮件同步失败: "+acc.Email, err.Error())
+			writeError(w, http.StatusBadGateway, "同步移动到服务器失败: "+err.Error())
+			return
+		}
+	}
+
+	if err := s.Store.MoveMessageLocal(msg.AccountID, msg.ID, dstFolder.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if body.IsJunk {
+		applog.Info("imap", "已将邮件标记为垃圾邮件: "+msg.Subject)
+	} else {
+		applog.Info("imap", "已将邮件标为非垃圾邮件并移回收件箱: "+msg.Subject)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "isJunk": body.IsJunk, "folderId": dstFolder.ID})
+}
+
 func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	msg, err := s.Store.GetMessage(id)

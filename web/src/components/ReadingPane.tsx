@@ -12,6 +12,8 @@ import {
   Reply,
   ReplyAll,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
   Star,
   Trash2,
 } from 'lucide-react';
@@ -29,6 +31,7 @@ interface ReadingPaneProps {
   onToggleSeen: (msg: MessageDetail) => void;
   onToggleStar: (msg: MessageDetail) => void;
   onMove: (msg: MessageDetail, targetFolderId: string) => void;
+  onMarkJunk: (msg: MessageDetail, isJunk: boolean) => void;
   onDelete: (msg: MessageDetail) => void;
   onOpenAddAccount: () => void;
 }
@@ -43,6 +46,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   onToggleSeen,
   onToggleStar,
   onMove,
+  onMarkJunk,
   onDelete,
   onOpenAddAccount,
 }) => {
@@ -189,6 +193,12 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
           </div>
 
           <ToolbarBtn
+            icon={message.folderRole === 'junk' ? ShieldCheck : ShieldAlert}
+            label={message.folderRole === 'junk' ? '这不是垃圾邮件' : '这是垃圾邮件'}
+            onClick={() => onMarkJunk(message, message.folderRole !== 'junk')}
+          />
+
+          <ToolbarBtn
             icon={Trash2}
             label={message.folderRole === 'trash' ? '永久删除' : '删除'}
             danger
@@ -263,6 +273,31 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Thunderbird-style Junk Warning Banner */}
+        {message.folderRole === 'junk' && (
+          <div
+            className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg text-xs border"
+            style={{
+              background: 'rgba(239, 68, 68, 0.08)',
+              borderColor: 'rgba(239, 68, 68, 0.3)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div className="flex items-center gap-2">
+              <ShieldAlert size={15} className="text-red-500 shrink-0" />
+              <span>此邮件当前位于「垃圾邮件」文件夹中。如果这是正常邮件，可将其移回收件箱。</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onMarkJunk(message, false)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-600 text-white shrink-0 cursor-pointer hover:bg-emerald-700"
+            >
+              <ShieldCheck size={13} />
+              <span>这不是垃圾邮件</span>
+            </button>
+          </div>
+        )}
 
         {/* Thunderbird-style Remote Content Privacy Banner */}
         {containsRemoteImages && !allowRemoteImages && !plainMode && (

@@ -61,6 +61,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/messages/{id}", s.requireAuth(s.handleGetMessage))
 	mux.HandleFunc("PATCH /api/messages/{id}/flags", s.requireAuth(s.handleUpdateMessageFlags))
 	mux.HandleFunc("POST /api/messages/{id}/move", s.requireAuth(s.handleMoveMessage))
+	mux.HandleFunc("POST /api/messages/{id}/junk", s.requireAuth(s.handleMarkJunk))
 	mux.HandleFunc("DELETE /api/messages/{id}", s.requireAuth(s.handleDeleteMessage))
 	mux.HandleFunc("POST /api/messages/send", s.requireAuth(s.handleSendMessage))
 

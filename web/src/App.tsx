@@ -288,6 +288,19 @@ export default function App() {
     }
   };
 
+  const handleMarkJunk = async (msg: MessageDetail, isJunk: boolean) => {
+    try {
+      await api.markJunk(msg.id, isJunk);
+      setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      setActiveMessage(null);
+      setSelectedId(null);
+      refreshAccountsAndCounts();
+      showToast(isJunk ? '已标记为垃圾邮件并移至垃圾邮件文件夹' : '已标记为非垃圾邮件并移回收件箱');
+    } catch (err: any) {
+      showToast(err.message || '操作失败', 'err');
+    }
+  };
+
   const handleDeleteMessage = async (msg: MessageDetail) => {
     try {
       const permanent = msg.folderRole === 'trash';
@@ -467,6 +480,7 @@ export default function App() {
         onToggleSeen={handleToggleSeen}
         onToggleStar={handleToggleStar}
         onMove={handleMoveMessage}
+        onMarkJunk={handleMarkJunk}
         onDelete={handleDeleteMessage}
         onOpenAddAccount={() => setAddAccountOpen(true)}
       />
