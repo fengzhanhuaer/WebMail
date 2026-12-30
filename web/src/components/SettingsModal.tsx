@@ -125,7 +125,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           try {
             const h = await fetch('/api/health', { cache: 'no-store' });
             if (h.ok) {
-              window.location.reload();
+              window.location.replace(`/?_u=${Date.now()}`);
               return;
             }
           } catch {

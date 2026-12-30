@@ -237,7 +237,7 @@ export default function App() {
           }
           return res.messages;
         });
-        setTotalMessages(res.total);
+        setTotalMessages(append && res.messages.length === 0 ? offset : res.total);
       } catch (err: any) {
         showToast(err.message || '加载邮件列表失败', 'err');
       } finally {
@@ -649,7 +649,7 @@ export default function App() {
           showToast('正在后台同步邮箱…');
         }}
         onOpenOAuthSettings={() => openSettingsAt('oauth')}
-        onContactsChanged={(list) => setContacts(list)}
+        onContactsChanged={setContacts}
       />
 
       <ContactsModal
@@ -658,7 +658,7 @@ export default function App() {
         onClose={() => setContactsOpen(false)}
         onComposeTo={handleComposeToContact}
         onManageAccount={(acc) => setManagingAccount(acc)}
-        onContactsChanged={(list) => setContacts(list)}
+        onContactsChanged={setContacts}
         onToast={showToast}
       />
 

@@ -1,14 +1,17 @@
 package mail
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -40,8 +43,12 @@ type ClientService struct {
 
 // ConnectIMAP establishes an authenticated IMAP connection for an account.
 // It uses ctx-aware dialing and binds ctx cancellation directly to the TCP socket deadline
-// so no IMAP command (Dial, Login, ID, List, Select, Logout) can ever hang indefinitely.
+// so no IMAP command (Dial, Greeting, Capability, Login, ID, List, Select, Logout) can ever hang indefinitely.
 func (s *ClientService) ConnectIMAP(ctx context.Context, acc *db.Account) (*imapclient.Client, error) {
+	return s.connectIMAPWithDebug(ctx, acc, nil)
+}
+
+func (s *ClientService) connectIMAPWithDebug(ctx context.Context, acc *db.Account, debugWriter io.Writer) (*imapclient.Client, error) {
 	addr := fmt.Sprintf("%s:%d", acc.IMAPHost, acc.IMAPPort)
 	tlsCfg := &tls.Config{ServerName: acc.IMAPHost, MinVersion: tls.VersionTLS12}
 	netDialer := &net.Dialer{
@@ -51,6 +58,7 @@ func (s *ClientService) ConnectIMAP(ctx context.Context, acc *db.Account) (*imap
 
 	opts := &imapclient.Options{
 		TLSConfig:   tlsCfg,
+		DebugWriter: debugWriter,
 		WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader},
 	}
 
@@ -95,6 +103,17 @@ func (s *ClientService) ConnectIMAP(ctx context.Context, acc *db.Account) (*imap
 		c = imapclient.New(conn, opts)
 	}
 
+	// Strictly wait for server "* OK" greeting and initial CAPABILITY exchange before sending LOGIN.
+	// Servers like QQ Mail (imap.qq.com) reject or silently stall on pipelined commands sent before greeting completes.
+	if err := c.WaitGreeting(); err != nil {
+		_ = c.Close()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("等待 IMAP 服务器问候语超时 (%s)", addr)
+		}
+		return nil, fmt.Errorf("IMAP 服务器问候失败 (%s): %w", addr, err)
+	}
+	_ = c.Caps()
+
 	// Authenticate
 	if acc.AuthMethod == "oauth2" {
 		token, err := s.OAuth.EnsureAccessToken(ctx, acc)
@@ -125,7 +144,7 @@ func (s *ClientService) ConnectIMAP(ctx context.Context, acc *db.Account) (*imap
 	}
 
 	// Send RFC 2971 IMAP ID only for providers that require it (NetEase 163/126/qiye163).
-	// Avoid unnecessary CAPABILITY/ID roundtrips on QQ/Gmail/Outlook which can stall on some servers.
+	// Avoid unnecessary ID roundtrips on QQ/Gmail/Outlook which can stall on some servers.
 	if acc.RequiresIMAPID {
 		_, _ = c.ID(&imap.IDData{
 			Name:    "WebMail",
@@ -136,6 +155,38 @@ func (s *ClientService) ConnectIMAP(ctx context.Context, acc *db.Account) (*imap
 	}
 
 	return c, nil
+}
+
+// redactedIMAPTrace captures bounded IMAP wire logs while scrubbing credentials.
+type redactedIMAPTrace struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (t *redactedIMAPTrace) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.buf.Len() < 4096 {
+		line := string(p)
+		upper := strings.ToUpper(line)
+		if strings.Contains(upper, " LOGIN ") {
+			line = "[redacted LOGIN command]\r\n"
+		} else if strings.Contains(upper, " AUTHENTICATE ") {
+			line = "[redacted AUTHENTICATE command]\r\n"
+		}
+		t.buf.WriteString(line)
+	}
+	return len(p), nil
+}
+
+func (t *redactedIMAPTrace) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := strings.TrimSpace(t.buf.String())
+	if len(s) > 1000 {
+		s = s[len(s)-1000:]
+	}
+	return strings.ReplaceAll(s, "\r\n", " | ")
 }
 
 // safeCloseIMAP attempts a quick LOGOUT without ever blocking indefinitely if the server drops the connection.
@@ -158,20 +209,30 @@ func safeCloseIMAP(c *imapclient.Client) {
 // TestConnection verifies IMAP login (and mailbox listing) for a candidate account.
 func (s *ClientService) TestConnection(ctx context.Context, acc *db.Account) error {
 	applog.Info("imap", fmt.Sprintf("开始验证 IMAP 连接: %s (%s:%d)", acc.Email, acc.IMAPHost, acc.IMAPPort))
-	c, err := s.ConnectIMAP(ctx, acc)
+	trace := &redactedIMAPTrace{}
+	c, err := s.connectIMAPWithDebug(ctx, acc, trace)
 	if err != nil {
+		if wire := trace.String(); wire != "" {
+			applog.Warn("imap", "IMAP 握手诊断记录: "+acc.Email, wire)
+		}
 		return err
 	}
 	defer safeCloseIMAP(c)
 
 	// Verify we can list mailboxes (163 rejects SELECT without ID, so also test INBOX select)
 	if _, err := c.List("", "*", nil).Collect(); err != nil {
+		if wire := trace.String(); wire != "" {
+			applog.Warn("imap", "IMAP LIST 诊断记录: "+acc.Email, wire)
+		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("获取文件夹列表 (LIST) 超时 (%s)", acc.IMAPHost)
 		}
 		return fmt.Errorf("获取文件夹列表失败: %w", err)
 	}
 	if _, err := c.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		if wire := trace.String(); wire != "" {
+			applog.Warn("imap", "IMAP SELECT 诊断记录: "+acc.Email, wire)
+		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("打开收件箱 (INBOX) 超时 (%s)", acc.IMAPHost)
 		}

@@ -53,6 +53,8 @@ export const MessageList: React.FC<MessageListProps> = ({
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const onLoadMoreRef = useRef(onLoadMore);
+  onLoadMoreRef.current = onLoadMore;
 
   // Reset scroll to top when switching folder/view/filter
   const selectionKey =
@@ -68,10 +70,10 @@ export const MessageList: React.FC<MessageListProps> = ({
     const el = scrollRef.current;
     if (!el || !hasMore || loading) return;
     const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (remaining <= 280) {
-      onLoadMore();
+    if (remaining <= 320) {
+      onLoadMoreRef.current();
     }
-  }, [hasMore, loading, onLoadMore]);
+  }, [hasMore, loading]);
 
   // Trigger another page if the user is already sitting near the bottom after a page completes
   useEffect(() => {
@@ -80,23 +82,22 @@ export const MessageList: React.FC<MessageListProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [hasMore, loading, messages.length, checkNearBottom]);
 
-  // Secondary IntersectionObserver trigger for sentinel visibility
+  // Viewport-based IntersectionObserver automatically handles any scroll container clipping
   useEffect(() => {
-    const root = scrollRef.current;
     const sentinel = sentinelRef.current;
-    if (!root || !sentinel || !hasMore || loading) return;
+    if (!sentinel || !hasMore || loading) return;
 
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
-          onLoadMore();
+          onLoadMoreRef.current();
         }
       },
-      { root, rootMargin: '0px 0px 280px 0px', threshold: 0 }
+      { root: null, rootMargin: '0px 0px 320px 0px', threshold: 0 }
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [hasMore, loading, messages.length, onLoadMore]);
+  }, [hasMore, loading, messages.length]);
 
   return (
     <section

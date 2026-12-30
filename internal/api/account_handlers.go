@@ -216,7 +216,7 @@ func (s *Server) handleTestAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	if err := s.Mail.TestConnection(ctx, acc); err != nil {
 		applog.Error("imap", "邮箱连接测试失败: "+acc.Email, err.Error())
@@ -253,7 +253,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Verify connection before persisting
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	if err := s.Mail.TestConnection(ctx, acc); err != nil {
 		applog.Error("imap", "添加邮箱验证失败: "+acc.Email, err.Error())
@@ -425,7 +425,7 @@ func (s *Server) handleTestExistingAccount(w http.ResponseWriter, r *http.Reques
 		candidate.AuthMethod = "password"
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	if err := s.Mail.TestConnection(ctx, &candidate); err != nil {
 		applog.Error("imap", "账号连接测试失败: "+candidate.Email, err.Error())

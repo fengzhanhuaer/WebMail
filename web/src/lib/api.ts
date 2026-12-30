@@ -92,20 +92,20 @@ export const api = {
     request<{ ok: boolean; message: string }>('/api/accounts/test', {
       method: 'POST',
       body: JSON.stringify(payload),
-      timeoutMs: 35000,
+      timeoutMs: 40000,
     }),
   createAccount: (payload: any) =>
     request<{ account: Account }>('/api/accounts', {
       method: 'POST',
       body: JSON.stringify(payload),
-      timeoutMs: 35000,
+      timeoutMs: 40000,
     }),
   getAccountStats: (id: string) => request<AccountStatsResponse>(`/api/accounts/${id}/stats`),
   testExistingAccount: (id: string, payload?: any) =>
     request<{ ok: boolean; message: string }>(`/api/accounts/${id}/test`, {
       method: 'POST',
       body: JSON.stringify(payload || {}),
-      timeoutMs: 35000,
+      timeoutMs: 40000,
     }),
   updateAccount: (id: string, payload: any) =>
     request<{ account: Account }>(`/api/accounts/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),

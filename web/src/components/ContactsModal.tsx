@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookUser,
@@ -59,19 +59,22 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const onContactsChangedRef = useRef(onContactsChanged);
+  onContactsChangedRef.current = onContactsChanged;
+
   const loadContacts = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.listContacts();
       setContacts(res.contacts || []);
       setGroups(res.groups || []);
-      onContactsChanged(res.contacts || []);
+      onContactsChangedRef.current(res.contacts || []);
     } catch (err: any) {
       setError(err.message || '加载通讯录失败');
     } finally {
       setLoading(false);
     }
-  }, [onContactsChanged]);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -511,7 +514,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
         )}
 
         {/* Contact List */}
-        {loading ? (
+        {loading && contacts.length === 0 ? (
           <div className="py-12 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
             <Loader2 size={16} className="animate-spin inline mr-1.5" />
             正在加载通讯录…

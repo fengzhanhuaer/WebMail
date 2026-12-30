@@ -173,6 +173,13 @@ func (s *Server) spaHandler() http.Handler {
 			stat, _ := f.Stat()
 			_ = f.Close()
 			if stat != nil && !stat.IsDir() {
+				if clean == "index.html" {
+					w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+					w.Header().Set("Pragma", "no-cache")
+					w.Header().Set("Expires", "0")
+				} else if strings.HasPrefix(clean, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
 				fileServer.ServeHTTP(w, r)
 				return
 			}
@@ -185,6 +192,9 @@ func (s *Server) spaHandler() http.Handler {
 		}
 		defer indexFile.Close()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		w.Header().Set("Pragma", "no-cache")
+		w.Header().Set("Expires", "0")
 		_, _ = io.Copy(w, indexFile)
 	})
 }
