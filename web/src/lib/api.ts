@@ -22,15 +22,30 @@ class ApiError extends Error {
   }
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'same-origin',
-    ...init,
-    headers: {
-      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-      ...(init?.headers ?? {}),
-    },
-  });
+async function request<T>(url: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
+  const { timeoutMs, ...fetchInit } = init || {};
+  const controller = timeoutMs ? new AbortController() : null;
+  const timer = controller && timeoutMs ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      credentials: 'same-origin',
+      ...fetchInit,
+      signal: controller ? controller.signal : fetchInit.signal,
+      headers: {
+        ...(fetchInit?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(fetchInit?.headers ?? {}),
+      },
+    });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new ApiError(408, '请求超时（服务器连接邮箱响应过慢，请查看运行日志或检查网络/授权码）');
+    }
+    throw err;
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+  }
 
   const text = await res.text();
   let data: any = {};
@@ -77,14 +92,20 @@ export const api = {
     request<{ ok: boolean; message: string }>('/api/accounts/test', {
       method: 'POST',
       body: JSON.stringify(payload),
+      timeoutMs: 35000,
     }),
   createAccount: (payload: any) =>
-    request<{ account: Account }>('/api/accounts', { method: 'POST', body: JSON.stringify(payload) }),
+    request<{ account: Account }>('/api/accounts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 35000,
+    }),
   getAccountStats: (id: string) => request<AccountStatsResponse>(`/api/accounts/${id}/stats`),
   testExistingAccount: (id: string, payload?: any) =>
     request<{ ok: boolean; message: string }>(`/api/accounts/${id}/test`, {
       method: 'POST',
       body: JSON.stringify(payload || {}),
+      timeoutMs: 35000,
     }),
   updateAccount: (id: string, payload: any) =>
     request<{ account: Account }>(`/api/accounts/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),

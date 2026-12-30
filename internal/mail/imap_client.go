@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"mime"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -38,28 +39,60 @@ type ClientService struct {
 }
 
 // ConnectIMAP establishes an authenticated IMAP connection for an account.
-// It handles TLS/STARTTLS, Password/XOAUTH2, and RFC 2971 IMAP ID (mandatory for NetEase 163/126).
+// It uses ctx-aware dialing and binds ctx cancellation directly to the TCP socket deadline
+// so no IMAP command (Dial, Login, ID, List, Select, Logout) can ever hang indefinitely.
 func (s *ClientService) ConnectIMAP(ctx context.Context, acc *db.Account) (*imapclient.Client, error) {
 	addr := fmt.Sprintf("%s:%d", acc.IMAPHost, acc.IMAPPort)
 	tlsCfg := &tls.Config{ServerName: acc.IMAPHost, MinVersion: tls.VersionTLS12}
-
-	var c *imapclient.Client
-	var err error
+	netDialer := &net.Dialer{
+		Timeout:   12 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
 
 	opts := &imapclient.Options{
 		TLSConfig:   tlsCfg,
 		WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader},
 	}
+
+	var conn net.Conn
+	var c *imapclient.Client
+	var err error
+
 	if strings.EqualFold(acc.IMAPSecurity, "starttls") {
-		c, err = imapclient.DialStartTLS(addr, opts)
+		conn, err = netDialer.DialContext(ctx, "tcp", addr)
 		if err != nil {
+			return nil, fmt.Errorf("连接 IMAP 服务器 %s 失败: %w", addr, err)
+		}
+		stopCancel := context.AfterFunc(ctx, func() {
+			_ = conn.SetDeadline(time.Now())
+			_ = conn.Close()
+		})
+		c, err = imapclient.NewStartTLS(conn, opts)
+		if err != nil {
+			stopCancel()
+			_ = conn.Close()
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("STARTTLS 握手超时 (%s): %w", addr, ctx.Err())
+			}
 			return nil, fmt.Errorf("STARTTLS 连接 IMAP 服务器 %s 失败: %w", addr, err)
 		}
 	} else {
-		c, err = imapclient.DialTLS(addr, opts)
+		tlsDialer := &tls.Dialer{
+			NetDialer: netDialer,
+			Config:    tlsCfg,
+		}
+		conn, err = tlsDialer.DialContext(ctx, "tcp", addr)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("TLS 连接 IMAP 服务器 %s 超时（请检查服务器网络或代理配置）", addr)
+			}
 			return nil, fmt.Errorf("TLS 连接 IMAP 服务器 %s 失败: %w", addr, err)
 		}
+		context.AfterFunc(ctx, func() {
+			_ = conn.SetDeadline(time.Now())
+			_ = conn.Close()
+		})
+		c = imapclient.New(conn, opts)
 	}
 
 	// Authenticate
@@ -71,6 +104,9 @@ func (s *ClientService) ConnectIMAP(ctx context.Context, acc *db.Account) (*imap
 		}
 		if err := c.Authenticate(oauth.NewXOAuth2Client(acc.Username, token)); err != nil {
 			_ = c.Close()
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("IMAP XOAUTH2 认证超时 (%s)", addr)
+			}
 			return nil, fmt.Errorf("IMAP XOAUTH2 认证失败: %w", err)
 		}
 	} else {
@@ -81,13 +117,16 @@ func (s *ClientService) ConnectIMAP(ctx context.Context, acc *db.Account) (*imap
 		}
 		if err := c.Login(acc.Username, pass).Wait(); err != nil {
 			_ = c.Close()
-			return nil, fmt.Errorf("IMAP 登录失败（请检查账号与授权码）: %w", err)
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("IMAP 登录响应超时 (%s)", addr)
+			}
+			return nil, fmt.Errorf("IMAP 登录失败（请检查邮箱账号与 16 位客户端授权码是否正确，且已开启 IMAP 服务）: %w", err)
 		}
 	}
 
-	// Send RFC 2971 IMAP ID for NetEase 163/126 (or whenever server advertises ID capability)
-	caps, _ := c.Capability().Wait()
-	if acc.RequiresIMAPID || (caps != nil && caps.Has(imap.CapID)) {
+	// Send RFC 2971 IMAP ID only for providers that require it (NetEase 163/126/qiye163).
+	// Avoid unnecessary CAPABILITY/ID roundtrips on QQ/Gmail/Outlook which can stall on some servers.
+	if acc.RequiresIMAPID {
 		_, _ = c.ID(&imap.IDData{
 			Name:    "WebMail",
 			Version: "1.0.0",
@@ -99,22 +138,43 @@ func (s *ClientService) ConnectIMAP(ctx context.Context, acc *db.Account) (*imap
 	return c, nil
 }
 
+// safeCloseIMAP attempts a quick LOGOUT without ever blocking indefinitely if the server drops the connection.
+func safeCloseIMAP(c *imapclient.Client) {
+	if c == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = c.Logout().Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(1500 * time.Millisecond):
+	}
+	_ = c.Close()
+}
+
 // TestConnection verifies IMAP login (and mailbox listing) for a candidate account.
 func (s *ClientService) TestConnection(ctx context.Context, acc *db.Account) error {
+	applog.Info("imap", fmt.Sprintf("开始验证 IMAP 连接: %s (%s:%d)", acc.Email, acc.IMAPHost, acc.IMAPPort))
 	c, err := s.ConnectIMAP(ctx, acc)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = c.Logout().Wait()
-		_ = c.Close()
-	}()
+	defer safeCloseIMAP(c)
 
 	// Verify we can list mailboxes (163 rejects SELECT without ID, so also test INBOX select)
 	if _, err := c.List("", "*", nil).Collect(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("获取文件夹列表 (LIST) 超时 (%s)", acc.IMAPHost)
+		}
 		return fmt.Errorf("获取文件夹列表失败: %w", err)
 	}
 	if _, err := c.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("打开收件箱 (INBOX) 超时 (%s)", acc.IMAPHost)
+		}
 		return fmt.Errorf("打开收件箱 (INBOX) 失败: %w", err)
 	}
 	return nil
@@ -128,10 +188,7 @@ func (s *ClientService) SyncAccount(ctx context.Context, acc *db.Account, onProg
 		_ = s.Store.UpdateAccountSyncStatus(acc.ID, nil, err.Error())
 		return 0, err
 	}
-	defer func() {
-		_ = c.Logout().Wait()
-		_ = c.Close()
-	}()
+	defer safeCloseIMAP(c)
 
 	// 1. Discover & upsert folders using standard RFC 3501 LIST "" "*"
 	// (Note: Exchange Online / Outlook rejects RFC 5819 LIST-STATUS RETURN options with BAD Command Argument Error. 12)
@@ -435,10 +492,7 @@ func (s *ClientService) SetRemoteFlags(ctx context.Context, acc *db.Account, fol
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = c.Logout().Wait()
-		_ = c.Close()
-	}()
+	defer safeCloseIMAP(c)
 
 	if _, err := c.Select(folder.RemoteName, nil).Wait(); err != nil {
 		return err
@@ -474,10 +528,7 @@ func (s *ClientService) MoveRemoteMessage(ctx context.Context, acc *db.Account, 
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = c.Logout().Wait()
-		_ = c.Close()
-	}()
+	defer safeCloseIMAP(c)
 
 	if _, err := c.Select(srcFolder.RemoteName, nil).Wait(); err != nil {
 		return err
@@ -503,10 +554,7 @@ func (s *ClientService) DeleteRemoteMessage(ctx context.Context, acc *db.Account
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = c.Logout().Wait()
-		_ = c.Close()
-	}()
+	defer safeCloseIMAP(c)
 
 	if _, err := c.Select(folder.RemoteName, nil).Wait(); err != nil {
 		return err
@@ -531,10 +579,7 @@ func (s *ClientService) AppendToSent(ctx context.Context, acc *db.Account, raw [
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = c.Logout().Wait()
-		_ = c.Close()
-	}()
+	defer safeCloseIMAP(c)
 
 	appendCmd := c.Append(sentFolder.RemoteName, int64(len(raw)), &imap.AppendOptions{
 		Flags: []imap.Flag{imap.FlagSeen},

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { FileEdit, Loader2, Paperclip, Search, Star, Trash2, X } from 'lucide-react';
 import type { ActiveSelection, Draft, MessageSummary } from '../types/mail';
 import { formatListDate, providerLabel } from '../lib/format';
@@ -63,7 +63,24 @@ export const MessageList: React.FC<MessageListProps> = ({
     }
   }, [selectionKey, filter]);
 
-  // Automatically load next page as user scrolls near the bottom (240px preload margin)
+  // Reliable scroll-distance check (works across all browsers, zoom levels, and fast drags)
+  const checkNearBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || !hasMore || loading) return;
+    const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (remaining <= 280) {
+      onLoadMore();
+    }
+  }, [hasMore, loading, onLoadMore]);
+
+  // Trigger another page if the user is already sitting near the bottom after a page completes
+  useEffect(() => {
+    if (!hasMore || loading || messages.length === 0) return;
+    const raf = requestAnimationFrame(() => checkNearBottom());
+    return () => cancelAnimationFrame(raf);
+  }, [hasMore, loading, messages.length, checkNearBottom]);
+
+  // Secondary IntersectionObserver trigger for sentinel visibility
   useEffect(() => {
     const root = scrollRef.current;
     const sentinel = sentinelRef.current;
@@ -75,7 +92,7 @@ export const MessageList: React.FC<MessageListProps> = ({
           onLoadMore();
         }
       },
-      { root, rootMargin: '0px 0px 240px 0px', threshold: 0.01 }
+      { root, rootMargin: '0px 0px 280px 0px', threshold: 0 }
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
@@ -158,7 +175,12 @@ export const MessageList: React.FC<MessageListProps> = ({
       </div>
 
       {/* Scrollable Message List */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+      <div
+        ref={scrollRef}
+        onScroll={checkNearBottom}
+        className="flex-1 min-h-0 overflow-y-auto divide-y"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
         {/* Local Drafts Section when viewing Unified Drafts */}
         {showDrafts && drafts.length > 0 && (
           <div>

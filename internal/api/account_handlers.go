@@ -162,7 +162,12 @@ func (s *Server) buildCandidateAccount(p accountPayload) (*db.Account, error) {
 		authMethod = "password"
 	}
 
-	passEnc, err := s.Vault.Encrypt(p.Password)
+	rawPass := strings.Trim(p.Password, "\r\n\t")
+	if p.Provider == "qq" || (p.Provider == "gmail" && authMethod == "password") {
+		// QQ Mail and Google App Passwords display 16-char auth codes with spaces (e.g. "abcd efgh ijkl mnop")
+		rawPass = strings.ReplaceAll(strings.TrimSpace(rawPass), " ", "")
+	}
+	passEnc, err := s.Vault.Encrypt(rawPass)
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +317,11 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		existing.AuthMethod = strings.TrimSpace(p.AuthMethod)
 	}
 	if p.Password != "" {
-		enc, err := s.Vault.Encrypt(p.Password)
+		rawPass := strings.Trim(p.Password, "\r\n\t")
+		if existing.Provider == "qq" || existing.Provider == "gmail" {
+			rawPass = strings.ReplaceAll(strings.TrimSpace(rawPass), " ", "")
+		}
+		enc, err := s.Vault.Encrypt(rawPass)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -403,7 +412,11 @@ func (s *Server) handleTestExistingAccount(w http.ResponseWriter, r *http.Reques
 		candidate.RequiresIMAPID = *p.RequiresIMAPID
 	}
 	if p.Password != "" {
-		enc, err := s.Vault.Encrypt(p.Password)
+		rawPass := strings.Trim(p.Password, "\r\n\t")
+		if existing.Provider == "qq" || existing.Provider == "gmail" {
+			rawPass = strings.ReplaceAll(strings.TrimSpace(rawPass), " ", "")
+		}
+		enc, err := s.Vault.Encrypt(rawPass)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return

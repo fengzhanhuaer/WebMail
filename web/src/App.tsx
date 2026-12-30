@@ -210,7 +210,7 @@ export default function App() {
   }, []);
 
   const loadMessages = useCallback(
-    async (offset = 0, append = false) => {
+    async (offset = 0, append = false, preserveLoaded = false) => {
       if (append && loadingMoreRef.current) return;
       if (append) loadingMoreRef.current = true;
       setListLoading(true);
@@ -224,10 +224,18 @@ export default function App() {
           offset,
         });
         setMessages((prev) => {
-          if (!append) return res.messages;
-          const seen = new Set(prev.map((m) => m.id));
-          const extra = res.messages.filter((m) => !seen.has(m.id));
-          return [...prev, ...extra];
+          if (append) {
+            const seen = new Set(prev.map((m) => m.id));
+            const extra = res.messages.filter((m) => !seen.has(m.id));
+            return [...prev, ...extra];
+          }
+          if (preserveLoaded && prev.length > 50) {
+            // Merge freshly synced top page without discarding older pages the user already scrolled through
+            const freshIds = new Set(res.messages.map((m) => m.id));
+            const keptTail = prev.filter((m) => !freshIds.has(m.id));
+            return [...res.messages, ...keptTail];
+          }
+          return res.messages;
         });
         setTotalMessages(res.total);
       } catch (err: any) {
@@ -272,10 +280,10 @@ export default function App() {
           );
         } else if (data.type === 'sync_progress') {
           refreshAccountsAndCounts();
-          loadMessages(0, false);
+          loadMessages(0, false, true);
         } else if (data.type === 'sync_complete') {
           refreshAccountsAndCounts();
-          loadMessages(0, false);
+          loadMessages(0, false, true);
           if (data.newCount > 0) {
             showToast(`同步完成，收到 ${data.newCount} 封新邮件`);
           }
