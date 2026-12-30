@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -17,9 +18,22 @@ import (
 	"webmail/internal/db"
 	"webmail/internal/mail"
 	"webmail/internal/oauth"
+	"webmail/internal/updater"
+	"webmail/internal/version"
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "--version", "-v":
+			fmt.Printf("webmail %s (commit=%s buildTime=%s)\n", version.Version, version.Commit, version.BuildTime)
+			return
+		case "--build-time":
+			fmt.Println(version.BuildTime)
+			return
+		}
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("load config: %v", err)
@@ -48,20 +62,33 @@ func main() {
 		log.Fatalf("load embedded web assets: %v", err)
 	}
 
+	var httpServer *http.Server
+	upd := updater.NewManager(cfg.DataDir, func() {
+		// Gracefully release listening socket and SQLite handles before syscall.Exec
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if httpServer != nil {
+			_ = httpServer.Shutdown(ctx)
+		}
+		syncer.Stop()
+		_ = store.Close()
+	})
+
 	srv := &api.Server{
-		Cfg:    cfg,
-		Store:  store,
-		Vault:  vault,
-		OAuth:  oauthMgr,
-		Mail:   mailSvc,
-		Syncer: syncer,
-		WebFS:  webFS,
+		Cfg:     cfg,
+		Store:   store,
+		Vault:   vault,
+		OAuth:   oauthMgr,
+		Mail:    mailSvc,
+		Syncer:  syncer,
+		Updater: upd,
+		WebFS:   webFS,
 	}
 	if err := srv.InitAuth(); err != nil {
 		log.Fatalf("init auth credentials: %v", err)
 	}
 
-	httpServer := &http.Server{
+	httpServer = &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
@@ -72,7 +99,8 @@ func main() {
 		if pubInfo == "" {
 			pubInfo = "auto (from reverse proxy / Host)"
 		}
-		applog.Info("system", "WebMail 服务已启动", "port="+cfg.Port+" publicURL="+pubInfo+" dataDir="+cfg.DataDir)
+		applog.Info("system", fmt.Sprintf("WebMail %s 已启动", version.Version),
+			fmt.Sprintf("commit=%s port=%s publicURL=%s dataDir=%s", version.Commit, cfg.Port, pubInfo, cfg.DataDir))
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("http server error: %v", err)
 		}

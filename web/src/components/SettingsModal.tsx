@@ -1,5 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Check, CheckCircle2, Copy, KeyRound, Loader2, Lock, RefreshCw, Shield, Wifi, XCircle } from 'lucide-react';
+import {
+  ArrowUpCircle,
+  Check,
+  CheckCircle2,
+  Copy,
+  KeyRound,
+  Loader2,
+  Lock,
+  RefreshCw,
+  Shield,
+  Wifi,
+  XCircle,
+} from 'lucide-react';
 import type { SettingsData } from '../types/mail';
 import { api } from '../lib/api';
 import { ModalDialog } from './ModalDialog';
@@ -11,7 +23,7 @@ interface SettingsModalProps {
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onSaved }) => {
-  const [tab, setTab] = useState<'oauth' | 'sync' | 'security'>('oauth');
+  const [tab, setTab] = useState<'oauth' | 'sync' | 'security' | 'update'>('oauth');
   const [settings, setSettings] = useState<SettingsData | null>(null);
 
   // OAuth fields
@@ -55,6 +67,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
     >
   >({});
 
+  // Self-Update state
+  const [verInfo, setVerInfo] = useState<Awaited<ReturnType<typeof api.getVersion>> | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<Awaited<ReturnType<typeof api.checkUpdate>> | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setMessage(null);
+    try {
+      const res = await api.checkUpdate();
+      setUpdateCheck(res);
+      setVerInfo(res.current);
+    } catch (err: any) {
+      setMessage({ type: 'err', text: err.message || '检查更新失败' });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    setApplyingUpdate(true);
+    setMessage({ type: 'ok', text: '正在下载新版二进制并做 SHA-256 校验，请稍候…' });
+    try {
+      const res = await api.applyUpdate();
+      setMessage({ type: 'ok', text: `${res.message}（目标版本 ${res.version}），等待服务重新上线后将自动刷新页面…` });
+      // Poll /api/health until the restarted process comes back online
+      const started = Date.now();
+      const poll = async () => {
+        await new Promise((r) => setTimeout(r, 1500));
+        while (Date.now() - started < 45000) {
+          try {
+            const h = await fetch('/api/health', { cache: 'no-store' });
+            if (h.ok) {
+              window.location.reload();
+              return;
+            }
+          } catch {
+            // restarting...
+          }
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+        setMessage({ type: 'err', text: '重启等待超时，请手动刷新页面查看状态。' });
+        setApplyingUpdate(false);
+      };
+      poll();
+    } catch (err: any) {
+      setMessage({ type: 'err', text: err.message || '更新失败' });
+      setApplyingUpdate(false);
+    }
+  };
+
   const handleTestOAuth = async (prov: 'outlook' | 'gmail') => {
     setTestingProv(prov);
     setMessage(null);
@@ -81,6 +145,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
       setGmailClientSecret('');
       setSyncInterval(data.syncIntervalSeconds || 180);
     });
+    api.getVersion().then(setVerInfo).catch(() => {});
   }, [open]);
 
   const copyText = async (key: string, value: string) => {
@@ -172,10 +237,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
     >
       <div className="p-5 space-y-4">
         {/* Tabs */}
-        <div className="flex gap-1.5 border-b pb-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div className="flex gap-1.5 border-b pb-2.5 flex-wrap" style={{ borderColor: 'var(--border-subtle)' }}>
           <TabBtn active={tab === 'oauth'} icon={Shield} label="OAuth 2.0 配置" onClick={() => { setTab('oauth'); setMessage(null); }} />
           <TabBtn active={tab === 'sync'} icon={RefreshCw} label="同步周期" onClick={() => { setTab('sync'); setMessage(null); }} />
           <TabBtn active={tab === 'security'} icon={Lock} label="账号与密码" onClick={() => { setTab('security'); setMessage(null); }} />
+          <TabBtn active={tab === 'update'} icon={ArrowUpCircle} label="系统更新" onClick={() => { setTab('update'); setMessage(null); }} />
         </div>
 
         {tab === 'oauth' && (
@@ -438,6 +504,98 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
               </button>
             </div>
           </form>
+        )}
+
+        {tab === 'update' && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-xl border space-y-2.5 text-xs" style={{ background: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold">当前版本信息</span>
+                <span
+                  className="px-2 py-0.5 rounded-full font-mono text-[11px] font-semibold"
+                  style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                >
+                  {verInfo?.version || 'dev'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+                <div>提交哈希：<code>{verInfo?.commit || '-'}</code></div>
+                <div>运行平台：<code>{verInfo ? `${verInfo.goos}/${verInfo.goarch}` : '-'}</code></div>
+                <div className="sm:col-span-2">构建时间：<code>{verInfo?.buildTime || '-'}</code></div>
+                <div className="sm:col-span-2 truncate">
+                  更新落地路径：<code>{verInfo?.targetPath || '-'}</code>
+                  {verInfo?.inDocker ? '（持久化数据卷，重启容器不回退）' : ''}
+                </div>
+              </div>
+              <div className="pt-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={checkingUpdate || applyingUpdate}
+                  onClick={handleCheckUpdate}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                  style={{ background: 'var(--accent)' }}
+                >
+                  {checkingUpdate ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                  <span>{checkingUpdate ? '正在检查…' : '检查更新'}</span>
+                </button>
+              </div>
+            </div>
+
+            {updateCheck && (
+              <div
+                className="p-4 rounded-xl border space-y-3 text-xs"
+                style={{
+                  background: 'var(--bg-app)',
+                  borderColor: updateCheck.updateAvailable ? 'rgba(11,110,243,0.45)' : 'rgba(22,163,74,0.35)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold">
+                    {updateCheck.updateAvailable ? '发现新版本！' : '当前已是最新版本'}
+                  </span>
+                  <span className="font-mono text-[11px] font-semibold" style={{ color: 'var(--accent)' }}>
+                    {updateCheck.latest.version} ({updateCheck.latest.commit})
+                  </span>
+                </div>
+                <div style={{ color: 'var(--text-secondary)' }}>
+                  发布时间：<code>{updateCheck.latest.buildTime}</code> · 目标包：<code>{updateCheck.assetName}</code>
+                </div>
+                {updateCheck.latest.notes && (
+                  <pre
+                    className="whitespace-pre-wrap font-sans text-xs p-2.5 rounded-lg border m-0"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                  >
+                    {updateCheck.latest.notes}
+                  </pre>
+                )}
+
+                {verInfo?.supported ? (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={applyingUpdate}
+                      onClick={handleApplyUpdate}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                      style={{ background: updateCheck.updateAvailable ? '#16a34a' : 'var(--accent)' }}
+                    >
+                      {applyingUpdate ? <Loader2 size={14} className="animate-spin" /> : <ArrowUpCircle size={14} />}
+                      <span>
+                        {applyingUpdate
+                          ? '正在下载校验并重启…'
+                          : updateCheck.updateAvailable
+                            ? '一键更新并原地重启'
+                            : '重新下载并覆盖当前版本'}
+                      </span>
+                    </button>
+                  </div>
+                ) : (
+                  <div style={{ color: 'var(--text-muted)' }}>
+                    当前运行平台（{verInfo?.goos}/{verInfo?.goarch}）暂不支持一键自更新，仅支持 Linux amd64/arm64。
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         )}
 
         {message && (

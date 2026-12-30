@@ -165,4 +165,48 @@ export const api = {
     return request<{ logs: LogEntry[] }>(`/api/logs${qs ? `?${qs}` : ''}`);
   },
   clearLogs: () => request<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
+
+  // System Version & Self-Update
+  getVersion: () =>
+    request<{
+      version: string;
+      commit: string;
+      buildTime: string;
+      goos: string;
+      goarch: string;
+      inDocker: boolean;
+      targetPath: string;
+      repo: string;
+      supported: boolean;
+    }>('/api/system/version'),
+  checkUpdate: () =>
+    request<{
+      current: {
+        version: string;
+        commit: string;
+        buildTime: string;
+        goos: string;
+        goarch: string;
+        inDocker: boolean;
+        targetPath: string;
+        repo: string;
+        supported: boolean;
+      };
+      latest: {
+        version: string;
+        commit: string;
+        buildTime: string;
+        notes: string;
+      };
+      updateAvailable: boolean;
+      assetName: string;
+    }>('/api/system/update/check', { method: 'POST' }),
+  applyUpdate: () =>
+    request<{
+      ok: boolean;
+      restarting: boolean;
+      version: string;
+      commit: string;
+      message: string;
+    }>('/api/system/update/apply', { method: 'POST' }),
 };

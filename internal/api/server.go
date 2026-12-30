@@ -13,6 +13,7 @@ import (
 	"webmail/internal/db"
 	"webmail/internal/mail"
 	"webmail/internal/oauth"
+	"webmail/internal/updater"
 )
 
 const sessionCookieName = "tw_session"
@@ -22,10 +23,11 @@ type Server struct {
 	Cfg    *config.Config
 	Store  *db.Store
 	Vault  *crypto.Vault
-	OAuth  *oauth.Manager
-	Mail   *mail.ClientService
-	Syncer *mail.Syncer
-	WebFS  fs.FS
+	OAuth   *oauth.Manager
+	Mail    *mail.ClientService
+	Syncer  *mail.Syncer
+	Updater *updater.Manager
+	WebFS   fs.FS
 }
 
 func (s *Server) Handler() http.Handler {
@@ -71,6 +73,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/events", s.requireAuth(s.handleSSE))
 	mux.HandleFunc("GET /api/logs", s.requireAuth(s.handleListLogs))
 	mux.HandleFunc("DELETE /api/logs", s.requireAuth(s.handleClearLogs))
+	mux.HandleFunc("GET /api/system/version", s.requireAuth(s.handleSystemVersion))
+	mux.HandleFunc("POST /api/system/update/check", s.requireAuth(s.handleCheckUpdate))
+	mux.HandleFunc("POST /api/system/update/apply", s.requireAuth(s.handleApplyUpdate))
 
 	// SPA Static Files Fallback
 	mux.Handle("/", s.spaHandler())

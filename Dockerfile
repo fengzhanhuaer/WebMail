@@ -18,6 +18,9 @@ WORKDIR /src
 
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
+ARG VERSION=dev
+ARG COMMIT=none
+ARG BUILD_TIME=unknown
 
 COPY go.mod go.sum ./
 RUN go mod download
@@ -26,7 +29,9 @@ COPY . .
 COPY --from=web-builder /src/web/dist ./web/dist
 
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /out/webmail ./cmd/webmail
+    go build -trimpath \
+    -ldflags="-s -w -X webmail/internal/version.Version=${VERSION} -X webmail/internal/version.Commit=${COMMIT} -X webmail/internal/version.BuildTime=${BUILD_TIME}" \
+    -o /out/webmail ./cmd/webmail
 
 # ============================================
 # Stage 3: Minimal Runtime Image (~25MB)
@@ -35,7 +40,7 @@ FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata su-exec && \
     addgroup -g 10001 webmail && \
     adduser -D -u 10001 -G webmail webmail && \
-    mkdir -p /data && chown -R webmail:webmail /data
+    mkdir -p /data/bin && chown -R webmail:webmail /data
 
 WORKDIR /app
 COPY --from=go-builder /out/webmail /app/webmail
