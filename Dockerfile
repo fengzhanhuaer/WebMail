@@ -1,0 +1,53 @@
+# ============================================
+# Stage 1: Build React + Vite Frontend
+# ============================================
+FROM node:22-alpine AS web-builder
+WORKDIR /src/web
+
+COPY web/package.json web/package-lock.json* ./
+RUN npm ci || npm install
+
+COPY web/ ./
+RUN npm run build
+
+# ============================================
+# Stage 2: Build Single Static Go Binary
+# ============================================
+FROM golang:1.24-alpine AS go-builder
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+COPY --from=web-builder /src/web/dist ./web/dist
+
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/thunderweb ./cmd/thunderweb
+
+# ============================================
+# Stage 3: Minimal Runtime Image (~25MB)
+# ============================================
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata && \
+    adduser -D -u 10001 thunderweb && \
+    mkdir -p /data && chown -R thunderweb:thunderweb /data
+
+WORKDIR /app
+COPY --from=go-builder /out/thunderweb /app/thunderweb
+
+USER thunderweb
+
+ENV PORT=8080 \
+    DATA_DIR=/data \
+    AUTH_USERNAME=admin \
+    AUTH_PASSWORD=admin123 \
+    PUBLIC_URL=http://localhost:8080 \
+    SYNC_INTERVAL_SECONDS=180
+
+EXPOSE 8080
+VOLUME ["/data"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:8080/api/health || exit 1
+
+ENTRYPOINT ["/app/thunderweb"]

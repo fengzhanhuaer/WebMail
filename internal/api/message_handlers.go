@@ -1,0 +1,416 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"thunderweb/internal/db"
+	"thunderweb/internal/mail"
+)
+
+func (s *Server) handleFolderSummary(w http.ResponseWriter, r *http.Request) {
+	unified, err := s.Store.GetUnifiedCounts()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"unified": unified})
+}
+
+func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	offset, _ := strconv.Atoi(q.Get("offset"))
+
+	mq := db.MessageQuery{
+		View:      q.Get("view"),
+		AccountID: q.Get("accountId"),
+		FolderID:  q.Get("folderId"),
+		Search:    q.Get("q"),
+		Filter:    q.Get("filter"),
+		Limit:     limit,
+		Offset:    offset,
+	}
+	if mq.View == "" && mq.FolderID == "" {
+		mq.View = "unified:inbox"
+	}
+
+	msgs, total, err := s.Store.ListMessages(mq)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"messages": msgs,
+		"total":    total,
+		"limit":    mq.Limit,
+		"offset":   mq.Offset,
+	})
+}
+
+func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	msg, err := s.Store.GetMessage(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if msg == nil {
+		writeError(w, http.StatusNotFound, "邮件不存在")
+		return
+	}
+
+	// Auto-mark as read if requested and currently unseen
+	if r.URL.Query().Get("markRead") == "1" && !msg.IsSeen {
+		seen := true
+		_ = s.Store.UpdateMessageFlags(msg.ID, &seen, nil)
+		msg.IsSeen = true
+		go s.syncFlagsAsync(msg.AccountID, msg.FolderID, msg.UID, &seen, nil)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"message": msg})
+}
+
+func (s *Server) handleUpdateMessageFlags(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	msg, err := s.Store.GetMessage(id)
+	if err != nil || msg == nil {
+		writeError(w, http.StatusNotFound, "邮件不存在")
+		return
+	}
+
+	var body struct {
+		IsSeen    *bool `json:"isSeen"`
+		IsFlagged *bool `json:"isFlagged"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	if err := s.Store.UpdateMessageFlags(id, body.IsSeen, body.IsFlagged); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	go s.syncFlagsAsync(msg.AccountID, msg.FolderID, msg.UID, body.IsSeen, body.IsFlagged)
+
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) syncFlagsAsync(accountID, folderID string, uid uint32, isSeen, isFlagged *bool) {
+	acc, err := s.Store.GetAccount(accountID)
+	if err != nil || acc == nil {
+		return
+	}
+	folder, err := s.Store.GetFolder(folderID)
+	if err != nil || folder == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_ = s.Mail.SetRemoteFlags(ctx, acc, folder, uid, isSeen, isFlagged)
+}
+
+func (s *Server) handleMoveMessage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	msg, err := s.Store.GetMessage(id)
+	if err != nil || msg == nil {
+		writeError(w, http.StatusNotFound, "邮件不存在")
+		return
+	}
+
+	var body struct {
+		TargetFolderID string `json:"targetFolderId"`
+	}
+	if err := decodeJSON(r, &body); err != nil || body.TargetFolderID == "" {
+		writeError(w, http.StatusBadRequest, "请指定目标文件夹")
+		return
+	}
+
+	srcFolder, _ := s.Store.GetFolder(msg.FolderID)
+	dstFolder, _ := s.Store.GetFolder(body.TargetFolderID)
+	if srcFolder == nil || dstFolder == nil {
+		writeError(w, http.StatusNotFound, "文件夹不存在")
+		return
+	}
+	if srcFolder.AccountID != dstFolder.AccountID {
+		writeError(w, http.StatusBadRequest, "仅支持在同一个邮箱账号的文件夹之间移动邮件")
+		return
+	}
+
+	acc, _ := s.Store.GetAccount(msg.AccountID)
+	if acc != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		defer cancel()
+		if err := s.Mail.MoveRemoteMessage(ctx, acc, srcFolder, dstFolder, msg.UID); err != nil {
+			writeError(w, http.StatusBadGateway, "同步移动到服务器失败: "+err.Error())
+			return
+		}
+	}
+
+	if err := s.Store.MoveMessageLocal(msg.ID, dstFolder.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	msg, err := s.Store.GetMessage(id)
+	if err != nil || msg == nil {
+		writeError(w, http.StatusNotFound, "邮件不存在")
+		return
+	}
+
+	permanent := r.URL.Query().Get("permanent") == "1" || msg.FolderRole == "trash"
+	acc, _ := s.Store.GetAccount(msg.AccountID)
+	srcFolder, _ := s.Store.GetFolder(msg.FolderID)
+
+	if !permanent {
+		// Move to Trash folder if it exists
+		trashFolder, _ := s.Store.GetFolderByRole(msg.AccountID, "trash")
+		if trashFolder != nil && srcFolder != nil && trashFolder.ID != srcFolder.ID {
+			if acc != nil {
+				ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+				defer cancel()
+				_ = s.Mail.MoveRemoteMessage(ctx, acc, srcFolder, trashFolder, msg.UID)
+			}
+			_ = s.Store.MoveMessageLocal(msg.ID, trashFolder.ID)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "movedToTrash": true})
+			return
+		}
+	}
+
+	if acc != nil && srcFolder != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		defer cancel()
+		_ = s.Mail.DeleteRemoteMessage(ctx, acc, srcFolder, msg.UID)
+	}
+	if err := s.Store.DeleteMessageLocal(msg.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": true})
+}
+
+func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	att, err := s.Store.GetAttachment(id)
+	if err != nil || att == nil {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := os.Open(att.StoragePath)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+
+	ct := att.ContentType
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
+	dispType := "attachment"
+	if r.URL.Query().Get("inline") == "1" && strings.HasPrefix(strings.ToLower(ct), "image/") {
+		dispType = "inline"
+	}
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(dispType, map[string]string{"filename": att.Filename}))
+	_, _ = io.Copy(w, f)
+}
+
+func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
+	var req mail.ComposeRequest
+	var draftID string
+
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, "解析附件表单失败: "+err.Error())
+			return
+		}
+		req.AccountID = r.FormValue("accountId")
+		req.To = splitEmailList(r.FormValue("to"))
+		req.Cc = splitEmailList(r.FormValue("cc"))
+		req.Bcc = splitEmailList(r.FormValue("bcc"))
+		req.Subject = r.FormValue("subject")
+		req.BodyHTML = r.FormValue("bodyHtml")
+		req.BodyText = r.FormValue("bodyText")
+		req.InReplyTo = r.FormValue("inReplyTo")
+		req.ReferencesHeader = r.FormValue("referencesHeader")
+		draftID = r.FormValue("draftId")
+
+		if r.MultipartForm != nil {
+			for _, fh := range r.MultipartForm.File["attachments"] {
+				file, err := fh.Open()
+				if err != nil {
+					continue
+				}
+				data, err := io.ReadAll(io.LimitReader(file, 25<<20))
+				_ = file.Close()
+				if err != nil {
+					continue
+				}
+				req.Attachments = append(req.Attachments, mail.OutgoingAttachment{
+					Filename:    fh.Filename,
+					ContentType: fh.Header.Get("Content-Type"),
+					Data:        data,
+				})
+			}
+		}
+	} else {
+		var body struct {
+			AccountID        string   `json:"accountId"`
+			To               []string `json:"to"`
+			Cc               []string `json:"cc"`
+			Bcc              []string `json:"bcc"`
+			Subject          string   `json:"subject"`
+			BodyHTML         string   `json:"bodyHtml"`
+			BodyText         string   `json:"bodyText"`
+			InReplyTo        string   `json:"inReplyTo"`
+			ReferencesHeader string   `json:"referencesHeader"`
+			DraftID          string   `json:"draftId"`
+		}
+		if err := decodeJSON(r, &body); err != nil {
+			writeError(w, http.StatusBadRequest, "请求格式错误")
+			return
+		}
+		req = mail.ComposeRequest{
+			AccountID:        body.AccountID,
+			To:               body.To,
+			Cc:               body.Cc,
+			Bcc:              body.Bcc,
+			Subject:          body.Subject,
+			BodyHTML:         body.BodyHTML,
+			BodyText:         body.BodyText,
+			InReplyTo:        body.InReplyTo,
+			ReferencesHeader: body.ReferencesHeader,
+		}
+		draftID = body.DraftID
+	}
+
+	acc, err := s.Store.GetAccount(req.AccountID)
+	if err != nil || acc == nil {
+		writeError(w, http.StatusBadRequest, "请选择有效的发件邮箱账号")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+	if err := s.Mail.SendMail(ctx, acc, req); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	if draftID != "" {
+		_ = s.Store.DeleteDraft(draftID)
+	}
+	// Trigger a quick background sync so the sent email appears in Sent folder
+	go func() {
+		time.Sleep(2 * time.Second)
+		s.Syncer.TriggerAccountSync(acc.ID)
+	}()
+
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "邮件发送成功"})
+}
+
+func (s *Server) handleListDrafts(w http.ResponseWriter, r *http.Request) {
+	accountID := r.URL.Query().Get("accountId")
+	drafts, err := s.Store.ListDrafts(accountID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"drafts": drafts})
+}
+
+func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID               string       `json:"id"`
+		AccountID        string       `json:"accountId"`
+		To               []db.Address `json:"to"`
+		Cc               []db.Address `json:"cc"`
+		Bcc              []db.Address `json:"bcc"`
+		Subject          string       `json:"subject"`
+		BodyHTML         string       `json:"bodyHtml"`
+		BodyText         string       `json:"bodyText"`
+		InReplyTo        string       `json:"inReplyTo"`
+		ReferencesHeader string       `json:"referencesHeader"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if body.ID == "" {
+		body.ID = uuid.NewString()
+	}
+	if body.AccountID == "" {
+		writeError(w, http.StatusBadRequest, "请选择发件账号")
+		return
+	}
+	d := &db.Draft{
+		ID:               body.ID,
+		AccountID:        body.AccountID,
+		To:               body.To,
+		Cc:               body.Cc,
+		Bcc:              body.Bcc,
+		Subject:          body.Subject,
+		BodyHTML:         body.BodyHTML,
+		BodyText:         body.BodyText,
+		InReplyTo:        body.InReplyTo,
+		ReferencesHeader: body.ReferencesHeader,
+		UpdatedAt:        time.Now().UTC(),
+	}
+	if err := s.Store.UpsertDraft(d); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"draft": d})
+}
+
+func (s *Server) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.Store.DeleteDraft(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func splitEmailList(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	// Support either JSON array or comma/semicolon-separated string
+	if strings.HasPrefix(raw, "[") {
+		var list []string
+		if json.Unmarshal([]byte(raw), &list) == nil {
+			return list
+		}
+	}
+	replacer := strings.NewReplacer(";", ",", "，", ",", "\n", ",")
+	parts := strings.Split(replacer.Replace(raw), ",")
+	var out []string
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+var _ = fmt.Sprintf

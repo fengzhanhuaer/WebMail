@@ -1,0 +1,439 @@
+package oauth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/emersion/go-sasl"
+	"golang.org/x/oauth2"
+
+	"thunderweb/internal/config"
+	"thunderweb/internal/crypto"
+	"thunderweb/internal/db"
+)
+
+// ProviderConfig holds runtime OAuth2 app credentials for Gmail or Outlook.
+type ProviderConfig struct {
+	ClientID     string `json:"clientId"`
+	ClientSecret string `json:"clientSecret"`
+	TenantID     string `json:"tenantId,omitempty"`
+	RedirectURI  string `json:"redirectUri"`
+	Configured   bool   `json:"configured"`
+}
+
+type pendingState struct {
+	Provider     string
+	CodeVerifier string
+	AccountID    string // optional: re-authenticating an existing account
+	ExpiresAt    time.Time
+}
+
+// Manager coordinates OAuth 2.0 authorization flows and token refreshes.
+type Manager struct {
+	cfg   *config.Config
+	store *db.Store
+	vault *crypto.Vault
+
+	mu     sync.Mutex
+	states map[string]pendingState
+}
+
+func NewManager(cfg *config.Config, store *db.Store, vault *crypto.Vault) *Manager {
+	return &Manager{
+		cfg:    cfg,
+		store:  store,
+		vault:  vault,
+		states: make(map[string]pendingState),
+	}
+}
+
+// GetProviderConfig loads OAuth credentials from DB settings (decrypted) or falls back to env vars.
+func (m *Manager) GetProviderConfig(providerID string) ProviderConfig {
+	redirectURI := fmt.Sprintf("%s/api/oauth/%s/callback", m.cfg.PublicURL, providerID)
+	switch providerID {
+	case "gmail":
+		cid := m.getSettingOrEnv("oauth_google_client_id", m.cfg.GoogleClientID, false)
+		csec := m.getSettingOrEnv("oauth_google_client_secret", m.cfg.GoogleClientSecret, true)
+		return ProviderConfig{
+			ClientID:     cid,
+			ClientSecret: csec,
+			RedirectURI:  redirectURI,
+			Configured:   cid != "" && csec != "",
+		}
+	case "outlook":
+		cid := m.getSettingOrEnv("oauth_microsoft_client_id", m.cfg.MicrosoftClientID, false)
+		csec := m.getSettingOrEnv("oauth_microsoft_client_secret", m.cfg.MicrosoftClientSecret, true)
+		tenant := m.getSettingOrEnv("oauth_microsoft_tenant_id", m.cfg.MicrosoftTenantID, false)
+		if tenant == "" {
+			tenant = "common"
+		}
+		return ProviderConfig{
+			ClientID:     cid,
+			ClientSecret: csec,
+			TenantID:     tenant,
+			RedirectURI:  redirectURI,
+			Configured:   cid != "", // Microsoft allows public/PKCE apps without client secret or confidential web apps with secret
+		}
+	default:
+		return ProviderConfig{RedirectURI: redirectURI}
+	}
+}
+
+func (m *Manager) getSettingOrEnv(key, envFallback string, encrypted bool) string {
+	val, err := m.store.GetSetting(key)
+	if err == nil && val != "" {
+		if encrypted {
+			if dec, err := m.vault.Decrypt(val); err == nil && dec != "" {
+				return dec
+			}
+		} else {
+			return val
+		}
+	}
+	return envFallback
+}
+
+// SaveProviderConfig persists OAuth2 client credentials in SQLite (secret encrypted).
+func (m *Manager) SaveProviderConfig(providerID, clientID, clientSecret, tenantID string) error {
+	switch providerID {
+	case "gmail":
+		if err := m.store.SetSetting("oauth_google_client_id", strings.TrimSpace(clientID)); err != nil {
+			return err
+		}
+		if clientSecret != "" {
+			enc, err := m.vault.Encrypt(strings.TrimSpace(clientSecret))
+			if err != nil {
+				return err
+			}
+			if err := m.store.SetSetting("oauth_google_client_secret", enc); err != nil {
+				return err
+			}
+		}
+	case "outlook":
+		if err := m.store.SetSetting("oauth_microsoft_client_id", strings.TrimSpace(clientID)); err != nil {
+			return err
+		}
+		if clientSecret != "" {
+			enc, err := m.vault.Encrypt(strings.TrimSpace(clientSecret))
+			if err != nil {
+				return err
+			}
+			if err := m.store.SetSetting("oauth_microsoft_client_secret", enc); err != nil {
+				return err
+			}
+		}
+		if tenantID == "" {
+			tenantID = "common"
+		}
+		if err := m.store.SetSetting("oauth_microsoft_tenant_id", strings.TrimSpace(tenantID)); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unsupported oauth provider: %s", providerID)
+	}
+	return nil
+}
+
+func (m *Manager) oauth2Config(providerID string) (*oauth2.Config, error) {
+	pc := m.GetProviderConfig(providerID)
+	if !pc.Configured {
+		return nil, fmt.Errorf("%s OAuth 2.0 尚未配置，请先在「设置 → OAuth 2.0 配置」中填入 Client ID / Secret", providerID)
+	}
+
+	switch providerID {
+	case "gmail":
+		return &oauth2.Config{
+			ClientID:     pc.ClientID,
+			ClientSecret: pc.ClientSecret,
+			RedirectURL:  pc.RedirectURI,
+			Scopes: []string{
+				"https://mail.google.com/",
+				"openid",
+				"email",
+				"profile",
+			},
+			Endpoint: oauth2.Endpoint{
+				AuthURL:  "https://accounts.google.com/o/oauth2/v2/auth",
+				TokenURL: "https://oauth2.googleapis.com/token",
+			},
+		}, nil
+	case "outlook":
+		tenant := pc.TenantID
+		if tenant == "" {
+			tenant = "common"
+		}
+		return &oauth2.Config{
+			ClientID:     pc.ClientID,
+			ClientSecret: pc.ClientSecret,
+			RedirectURL:  pc.RedirectURI,
+			Scopes: []string{
+				"offline_access",
+				"openid",
+				"email",
+				"profile",
+				"https://outlook.office.com/IMAP.AccessAsUser.All",
+				"https://outlook.office.com/SMTP.Send",
+			},
+			Endpoint: oauth2.Endpoint{
+				AuthURL:  fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/authorize", tenant),
+				TokenURL: fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/token", tenant),
+			},
+		}, nil
+	default:
+		return nil, fmt.Errorf("unsupported oauth provider: %s", providerID)
+	}
+}
+
+// StartAuth generates an authorization URL with state and PKCE challenge.
+func (m *Manager) StartAuth(providerID, accountID string) (string, error) {
+	oc, err := m.oauth2Config(providerID)
+	if err != nil {
+		return "", err
+	}
+
+	state := randomBase64URL(24)
+	verifier := randomBase64URL(32)
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	m.mu.Lock()
+	// Prune expired states
+	now := time.Now()
+	for k, v := range m.states {
+		if now.After(v.ExpiresAt) {
+			delete(m.states, k)
+		}
+	}
+	m.states[state] = pendingState{
+		Provider:     providerID,
+		CodeVerifier: verifier,
+		AccountID:    accountID,
+		ExpiresAt:    now.Add(10 * time.Minute),
+	}
+	m.mu.Unlock()
+
+	opts := []oauth2.AuthCodeOption{
+		oauth2.SetAuthURLParam("code_challenge", challenge),
+		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
+	}
+	if providerID == "gmail" {
+		opts = append(opts, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"))
+	} else if providerID == "outlook" {
+		opts = append(opts, oauth2.SetAuthURLParam("prompt", "select_account"))
+	}
+
+	return oc.AuthCodeURL(state, opts...), nil
+}
+
+// CallbackResult contains exchanged tokens and detected user profile.
+type CallbackResult struct {
+	Provider    string
+	AccountID   string
+	Email       string
+	DisplayName string
+	Token       *oauth2.Token
+}
+
+// HandleCallback validates state, exchanges code for tokens, and identifies the user email.
+func (m *Manager) HandleCallback(ctx context.Context, providerID, state, code string) (*CallbackResult, error) {
+	m.mu.Lock()
+	st, ok := m.states[state]
+	if ok {
+		delete(m.states, state)
+	}
+	m.mu.Unlock()
+
+	if !ok || time.Now().After(st.ExpiresAt) || st.Provider != providerID {
+		return nil, errors.New("OAuth state 无效或已过期，请重新发起授权")
+	}
+
+	oc, err := m.oauth2Config(providerID)
+	if err != nil {
+		return nil, err
+	}
+
+	tok, err := oc.Exchange(ctx, code, oauth2.SetAuthURLParam("code_verifier", st.CodeVerifier))
+	if err != nil {
+		return nil, fmt.Errorf("交换 OAuth Token 失败: %w", err)
+	}
+
+	email, name := extractProfileFromToken(ctx, providerID, tok)
+	if email == "" {
+		return nil, errors.New("无法从 OAuth 授权信息中读取邮箱地址，请确认已授予 email/openid 权限")
+	}
+	if name == "" {
+		name = strings.Split(email, "@")[0]
+	}
+
+	return &CallbackResult{
+		Provider:    providerID,
+		AccountID:   st.AccountID,
+		Email:       email,
+		DisplayName: name,
+		Token:       tok,
+	}, nil
+}
+
+// EnsureAccessToken returns a valid decrypted OAuth2 access token, refreshing and persisting it if needed.
+func (m *Manager) EnsureAccessToken(ctx context.Context, acc *db.Account) (string, error) {
+	accessToken, err := m.vault.Decrypt(acc.AccessTokenEnc)
+	if err != nil {
+		return "", fmt.Errorf("decrypt access token: %w", err)
+	}
+	refreshToken, err := m.vault.Decrypt(acc.RefreshTokenEnc)
+	if err != nil {
+		return "", fmt.Errorf("decrypt refresh token: %w", err)
+	}
+
+	// Valid if not expiring within 3 minutes
+	if accessToken != "" && acc.TokenExpiry != nil && time.Until(*acc.TokenExpiry) > 3*time.Minute {
+		return accessToken, nil
+	}
+	if refreshToken == "" {
+		if accessToken != "" {
+			return accessToken, nil
+		}
+		return "", errors.New("OAuth Refresh Token 缺失，请重新授权该账号")
+	}
+
+	oc, err := m.oauth2Config(acc.Provider)
+	if err != nil {
+		return "", err
+	}
+
+	src := oc.TokenSource(ctx, &oauth2.Token{
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		Expiry:       time.Now().Add(-time.Minute),
+	})
+	newTok, err := src.Token()
+	if err != nil {
+		return "", fmt.Errorf("刷新 OAuth Token 失败: %w", err)
+	}
+
+	newRefresh := newTok.RefreshToken
+	if newRefresh == "" {
+		newRefresh = refreshToken
+	}
+	accEnc, err := m.vault.Encrypt(newTok.AccessToken)
+	if err != nil {
+		return "", err
+	}
+	refEnc, err := m.vault.Encrypt(newRefresh)
+	if err != nil {
+		return "", err
+	}
+	expiry := newTok.Expiry
+	if expiry.IsZero() {
+		expiry = time.Now().Add(50 * time.Minute)
+	}
+	if err := m.store.UpdateAccountTokens(acc.ID, accEnc, refEnc, expiry); err != nil {
+		return "", err
+	}
+	acc.AccessTokenEnc = accEnc
+	acc.RefreshTokenEnc = refEnc
+	acc.TokenExpiry = &expiry
+
+	return newTok.AccessToken, nil
+}
+
+// extractProfileFromToken reads email & name from OIDC id_token JWT claims, with userinfo fallback.
+func extractProfileFromToken(ctx context.Context, providerID string, tok *oauth2.Token) (email, name string) {
+	if rawID, ok := tok.Extra("id_token").(string); ok && rawID != "" {
+		parts := strings.Split(rawID, ".")
+		if len(parts) >= 2 {
+			if payload, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
+				var claims map[string]any
+				if json.Unmarshal(payload, &claims) == nil {
+					for _, k := range []string{"email", "preferred_username", "upn"} {
+						if v, ok := claims[k].(string); ok && strings.Contains(v, "@") {
+							email = strings.TrimSpace(v)
+							break
+						}
+					}
+					if v, ok := claims["name"].(string); ok {
+						name = strings.TrimSpace(v)
+					}
+				}
+			}
+		}
+	}
+	if email != "" {
+		return email, name
+	}
+
+	// Fallback: call Google userinfo endpoint if needed
+	if providerID == "gmail" && tok.AccessToken != "" {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/oauth2/v2/userinfo", nil)
+		if err == nil {
+			req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+			resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+			if err == nil {
+				defer resp.Body.Close()
+				body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+				var info struct {
+					Email string `json:"email"`
+					Name  string `json:"name"`
+				}
+				if json.Unmarshal(body, &info) == nil && info.Email != "" {
+					return strings.TrimSpace(info.Email), strings.TrimSpace(info.Name)
+				}
+			}
+		}
+	}
+	return email, name
+}
+
+func randomBase64URL(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// =========================================================================
+// XOAUTH2 SASL mechanism (used by both Gmail & Outlook IMAP and SMTP)
+// =========================================================================
+
+type xoauth2Client struct {
+	Username string
+	Token    string
+}
+
+// NewXOAuth2Client creates a SASL XOAUTH2 client for IMAP/SMTP authentication.
+func NewXOAuth2Client(username, accessToken string) sasl.Client {
+	return &xoauth2Client{Username: username, Token: accessToken}
+}
+
+func (c *xoauth2Client) Start() (mech string, ir []byte, err error) {
+	ir = []byte(fmt.Sprintf("user=%s\x01auth=Bearer %s\x01\x01", c.Username, c.Token))
+	return "XOAUTH2", ir, nil
+}
+
+func (c *xoauth2Client) Next(challenge []byte) ([]byte, error) {
+	// Per XOAUTH2 spec, an empty response acknowledges server error JSON so server sends final error.
+	if len(challenge) > 0 {
+		return []byte{}, nil
+	}
+	return nil, nil
+}
+
+// BuildCallbackRedirect builds a clean frontend redirect URL after OAuth completes.
+func BuildCallbackRedirect(status, message string) string {
+	v := url.Values{}
+	v.Set("oauth", status)
+	if message != "" {
+		v.Set("msg", message)
+	}
+	return "/?" + v.Encode()
+}

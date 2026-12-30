@@ -1,0 +1,512 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  Account,
+  ActiveSelection,
+  ComposePrefill,
+  Draft,
+  MessageDetail,
+  MessageSummary,
+  UnifiedCounts,
+} from './types/mail';
+import { api } from './lib/api';
+import { formatFullDate } from './lib/format';
+import { AuthScreen } from './components/AuthScreen';
+import { Sidebar } from './components/Sidebar';
+import { MessageList } from './components/MessageList';
+import { ReadingPane } from './components/ReadingPane';
+import { ComposeModal } from './components/ComposeModal';
+import { AccountModal } from './components/AccountModal';
+import { SettingsModal } from './components/SettingsModal';
+
+const EMPTY_UNIFIED: UnifiedCounts = {
+  inboxUnread: 0,
+  inboxTotal: 0,
+  starredTotal: 0,
+  sentTotal: 0,
+  draftsTotal: 0,
+  trashTotal: 0,
+  junkTotal: 0,
+};
+
+export default function App() {
+  // Auth state
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authenticated, setAuthenticated] = useState(false);
+
+  // Theme state
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    const saved = localStorage.getItem('tw_theme');
+    if (saved) return saved === 'dark';
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+  });
+
+  // Mail workspace state
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [unified, setUnified] = useState<UnifiedCounts>(EMPTY_UNIFIED);
+  const [selection, setSelection] = useState<ActiveSelection>({
+    kind: 'unified',
+    view: 'unified:inbox',
+    title: '统一收件箱',
+  });
+
+  const [messages, setMessages] = useState<MessageSummary[]>([]);
+  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [totalMessages, setTotalMessages] = useState(0);
+  const [listLoading, setListLoading] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [filter, setFilter] = useState<'all' | 'unread' | 'starred' | 'attachments'>('all');
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [activeMessage, setActiveMessage] = useState<MessageDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  // Modals & Toast
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [composePrefill, setComposePrefill] = useState<ComposePrefill | null>(null);
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [toast, setToast] = useState<{ text: string; kind: 'info' | 'err' } | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showToast = useCallback((text: string, kind: 'info' | 'err' = 'info') => {
+    setToast({ text, kind });
+    setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 3600);
+  }, []);
+
+  // Apply theme
+  useEffect(() => {
+    document.documentElement.dataset.theme = darkMode ? 'dark' : 'light';
+    localStorage.setItem('tw_theme', darkMode ? 'dark' : 'light');
+  }, [darkMode]);
+
+  // Check auth status on mount & handle OAuth callback query params
+  useEffect(() => {
+    api
+      .authStatus()
+      .then((res) => {
+        setAuthenticated(res.authenticated);
+      })
+      .finally(() => setAuthLoading(false));
+
+    const params = new URLSearchParams(window.location.search);
+    const oauthState = params.get('oauth');
+    const oauthMsg = params.get('msg');
+    if (oauthState) {
+      if (oauthState === 'success') {
+        showToast(`OAuth 2.0 授权成功：${oauthMsg || '账号已添加并开始同步'}`);
+      } else {
+        showToast(`OAuth 2.0 授权失败：${oauthMsg || '未知错误'}`, 'err');
+      }
+      window.history.replaceState({}, '', '/');
+    }
+  }, [showToast]);
+
+  // Debounce search query
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchQuery.trim()), 260);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
+  const refreshAccountsAndCounts = useCallback(async () => {
+    try {
+      const [accRes, sumRes] = await Promise.all([api.listAccounts(), api.getFolderSummary()]);
+      setAccounts(accRes.accounts || []);
+      setUnified(sumRes.unified || EMPTY_UNIFIED);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refreshDrafts = useCallback(async () => {
+    try {
+      const res = await api.listDrafts();
+      setDrafts(res.drafts || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const loadMessages = useCallback(
+    async (offset = 0, append = false) => {
+      setListLoading(true);
+      try {
+        const res = await api.listMessages({
+          view: selection.kind === 'unified' ? selection.view : undefined,
+          folderId: selection.kind === 'folder' ? selection.folderId : undefined,
+          q: debouncedSearch || undefined,
+          filter,
+          limit: 50,
+          offset,
+        });
+        setMessages((prev) => (append ? [...prev, ...res.messages] : res.messages));
+        setTotalMessages(res.total);
+      } catch (err: any) {
+        showToast(err.message || '加载邮件列表失败', 'err');
+      } finally {
+        setListLoading(false);
+      }
+    },
+    [selection, debouncedSearch, filter, showToast]
+  );
+
+  // Load initial data when authenticated
+  useEffect(() => {
+    if (!authenticated) return;
+    refreshAccountsAndCounts();
+    refreshDrafts();
+  }, [authenticated, refreshAccountsAndCounts, refreshDrafts]);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    loadMessages(0, false);
+  }, [authenticated, loadMessages]);
+
+  // Subscribe to Server-Sent Events for real-time sync updates
+  useEffect(() => {
+    if (!authenticated) return;
+    const es = new EventSource('/api/events');
+    es.addEventListener('mail', (ev: MessageEvent) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data.type === 'sync_start') {
+          setAccounts((prev) =>
+            prev.map((a) => (a.id === data.accountId ? { ...a, syncing: true } : a))
+          );
+        } else if (data.type === 'sync_complete') {
+          refreshAccountsAndCounts();
+          loadMessages(0, false);
+          if (data.newCount > 0) {
+            showToast(`同步完成，收到 ${data.newCount} 封新邮件`);
+          }
+        } else if (data.type === 'sync_error') {
+          refreshAccountsAndCounts();
+          showToast(`邮箱同步异常：${data.message}`, 'err');
+        } else if (data.type === 'accounts_changed') {
+          refreshAccountsAndCounts();
+          loadMessages(0, false);
+        }
+      } catch {
+        // ignore
+      }
+    });
+    return () => es.close();
+  }, [authenticated, refreshAccountsAndCounts, loadMessages, showToast]);
+
+  const handleSelectMessage = useCallback(
+    async (msg: MessageSummary) => {
+      setSelectedId(msg.id);
+      setDetailLoading(true);
+      try {
+        const res = await api.getMessage(msg.id, true);
+        setActiveMessage(res.message);
+        if (!msg.isSeen) {
+          setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isSeen: true } : m)));
+          refreshAccountsAndCounts();
+        }
+      } catch (err: any) {
+        showToast(err.message || '读取邮件失败', 'err');
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [refreshAccountsAndCounts, showToast]
+  );
+
+  // Thunderbird keyboard shortcuts (j/k, c, /)
+  useEffect(() => {
+    if (!authenticated) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      const isEditable =
+        tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable;
+      if (isEditable || composeOpen || addAccountOpen || settingsOpen) return;
+
+      if (e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === 'c') {
+        e.preventDefault();
+        setComposePrefill(null);
+        setComposeOpen(true);
+      } else if (e.key === 'j' || e.key === 'ArrowDown') {
+        if (messages.length === 0) return;
+        e.preventDefault();
+        const idx = messages.findIndex((m) => m.id === selectedId);
+        const next = messages[Math.min(messages.length - 1, idx + 1)];
+        if (next && next.id !== selectedId) handleSelectMessage(next);
+      } else if (e.key === 'k' || e.key === 'ArrowUp') {
+        if (messages.length === 0) return;
+        e.preventDefault();
+        const idx = messages.findIndex((m) => m.id === selectedId);
+        const prev = messages[Math.max(0, idx - 1)];
+        if (prev && prev.id !== selectedId) handleSelectMessage(prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authenticated, composeOpen, addAccountOpen, settingsOpen, messages, selectedId, handleSelectMessage]);
+
+  const handleToggleStar = async (msg: MessageSummary | MessageDetail, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const nextVal = !msg.isFlagged;
+    setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isFlagged: nextVal } : m)));
+    if (activeMessage?.id === msg.id) {
+      setActiveMessage({ ...activeMessage, isFlagged: nextVal });
+    }
+    await api.updateFlags(msg.id, { isFlagged: nextVal });
+    refreshAccountsAndCounts();
+  };
+
+  const handleToggleSeen = async (msg: MessageDetail) => {
+    const nextVal = !msg.isSeen;
+    setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isSeen: nextVal } : m)));
+    setActiveMessage({ ...msg, isSeen: nextVal });
+    await api.updateFlags(msg.id, { isSeen: nextVal });
+    refreshAccountsAndCounts();
+  };
+
+  const handleMoveMessage = async (msg: MessageDetail, targetFolderId: string) => {
+    try {
+      await api.moveMessage(msg.id, targetFolderId);
+      setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      setActiveMessage(null);
+      setSelectedId(null);
+      refreshAccountsAndCounts();
+      showToast('邮件已移动');
+    } catch (err: any) {
+      showToast(err.message || '移动失败', 'err');
+    }
+  };
+
+  const handleDeleteMessage = async (msg: MessageDetail) => {
+    try {
+      const permanent = msg.folderRole === 'trash';
+      if (permanent && !window.confirm('确定要永久删除这封邮件吗？此操作无法撤销。')) return;
+      await api.deleteMessage(msg.id, permanent);
+      setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      setActiveMessage(null);
+      setSelectedId(null);
+      refreshAccountsAndCounts();
+      showToast(permanent ? '已永久删除邮件' : '已移至已删除');
+    } catch (err: any) {
+      showToast(err.message || '删除失败', 'err');
+    }
+  };
+
+  const handleReply = (msg: MessageDetail, replyAll: boolean) => {
+    const replyToAddr = msg.replyTo || msg.fromEmail;
+    let ccList = '';
+    if (replyAll) {
+      const selfEmail = msg.accountEmail.toLowerCase();
+      const others = [...(msg.to || []), ...(msg.cc || [])]
+        .map((a) => a.email)
+        .filter((e) => e && e.toLowerCase() !== selfEmail && e.toLowerCase() !== replyToAddr.toLowerCase());
+      ccList = Array.from(new Set(others)).join(', ');
+    }
+    const subj = /^re:/i.test(msg.subject) ? msg.subject : `Re: ${msg.subject}`;
+    const quote = `<br/><br/><blockquote><p>在 ${formatFullDate(msg.date)}，${msg.fromName || msg.fromEmail} 写道：</p>${
+      msg.bodyHtml || `<pre>${msg.bodyText}</pre>`
+    }</blockquote>`;
+
+    setComposePrefill({
+      accountId: msg.accountId,
+      to: replyToAddr,
+      cc: ccList,
+      subject: subj,
+      bodyHtml: quote,
+      inReplyTo: msg.messageIdHeader,
+      referencesHeader: [msg.referencesHeader, msg.messageIdHeader].filter(Boolean).join(' '),
+    });
+    setComposeOpen(true);
+  };
+
+  const handleForward = (msg: MessageDetail) => {
+    const subj = /^fwd:/i.test(msg.subject) ? msg.subject : `Fwd: ${msg.subject}`;
+    const quote = `<br/><br/><blockquote><p>---------- 转发邮件 ----------<br/>发件人: ${msg.fromName} &lt;${msg.fromEmail}&gt;<br/>日期: ${formatFullDate(msg.date)}<br/>主题: ${msg.subject}</p>${
+      msg.bodyHtml || `<pre>${msg.bodyText}</pre>`
+    }</blockquote>`;
+    setComposePrefill({
+      accountId: msg.accountId,
+      subject: subj,
+      bodyHtml: quote,
+    });
+    setComposeOpen(true);
+  };
+
+  const handleOpenDraft = (d: Draft) => {
+    setComposePrefill({
+      draftId: d.id,
+      accountId: d.accountId,
+      to: (d.to || []).map((x) => x.email).join(', '),
+      cc: (d.cc || []).map((x) => x.email).join(', '),
+      bcc: (d.bcc || []).map((x) => x.email).join(', '),
+      subject: d.subject,
+      bodyHtml: d.bodyHtml || d.bodyText,
+      inReplyTo: d.inReplyTo,
+      referencesHeader: d.referencesHeader,
+    });
+    setComposeOpen(true);
+  };
+
+  const handleDeleteDraft = async (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    await api.deleteDraft(id);
+    refreshDrafts();
+    refreshAccountsAndCounts();
+  };
+
+  const handleDeleteAccount = async (acc: Account) => {
+    if (!window.confirm(`确定要移除账号「${acc.email}」及其本地缓存邮件吗？（不会删除远程服务器上的邮件）`)) {
+      return;
+    }
+    try {
+      await api.deleteAccount(acc.id);
+      setActiveMessage(null);
+      setSelectedId(null);
+      refreshAccountsAndCounts();
+      loadMessages(0, false);
+      showToast(`已移除账号 ${acc.email}`);
+    } catch (err: any) {
+      showToast(err.message || '移除失败', 'err');
+    }
+  };
+
+  const handleLogout = async () => {
+    await api.authLogout();
+    setAuthenticated(false);
+    setActiveMessage(null);
+    setSelectedId(null);
+  };
+
+  if (authLoading) {
+    return (
+      <div className="h-screen flex items-center justify-center text-sm" style={{ color: 'var(--text-muted)' }}>
+        正在启动 ThunderWeb…
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <AuthScreen
+        onAuthenticated={() => {
+          setAuthenticated(true);
+        }}
+      />
+    );
+  }
+
+  const syncingAny = accounts.some((a) => a.syncing);
+
+  return (
+    <div className="h-screen w-screen flex overflow-hidden">
+      <Sidebar
+        accounts={accounts}
+        unified={unified}
+        selection={selection}
+        darkMode={darkMode}
+        syncingAny={syncingAny}
+        onSelect={(sel) => {
+          setSelection(sel);
+          setSelectedId(null);
+          setActiveMessage(null);
+        }}
+        onCompose={() => {
+          setComposePrefill(null);
+          setComposeOpen(true);
+        }}
+        onSyncAll={() => {
+          api.syncAll();
+          showToast('已开始同步全部邮箱…');
+        }}
+        onSyncAccount={(id) => {
+          api.syncAccount(id);
+          showToast('正在后台同步邮箱…');
+        }}
+        onDeleteAccount={handleDeleteAccount}
+        onOpenAddAccount={() => setAddAccountOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onToggleTheme={() => setDarkMode((d) => !d)}
+        onLogout={handleLogout}
+      />
+
+      <MessageList
+        selection={selection}
+        messages={messages}
+        drafts={drafts}
+        total={totalMessages}
+        loading={listLoading}
+        selectedMessageId={selectedId}
+        searchQuery={searchQuery}
+        filter={filter}
+        searchInputRef={searchInputRef}
+        onSearchChange={setSearchQuery}
+        onFilterChange={setFilter}
+        onSelectMessage={handleSelectMessage}
+        onToggleStar={handleToggleStar}
+        onOpenDraft={handleOpenDraft}
+        onDeleteDraft={handleDeleteDraft}
+        onLoadMore={() => loadMessages(messages.length, true)}
+      />
+
+      <ReadingPane
+        message={activeMessage}
+        loading={detailLoading}
+        accounts={accounts}
+        darkMode={darkMode}
+        onReply={handleReply}
+        onForward={handleForward}
+        onToggleSeen={handleToggleSeen}
+        onToggleStar={handleToggleStar}
+        onMove={handleMoveMessage}
+        onDelete={handleDeleteMessage}
+        onOpenAddAccount={() => setAddAccountOpen(true)}
+      />
+
+      <ComposeModal
+        open={composeOpen}
+        accounts={accounts}
+        prefill={composePrefill}
+        onClose={() => setComposeOpen(false)}
+        onSent={(msg) => showToast(msg)}
+        onDraftSaved={() => {
+          refreshDrafts();
+          refreshAccountsAndCounts();
+        }}
+      />
+
+      <AccountModal
+        open={addAccountOpen}
+        onClose={() => setAddAccountOpen(false)}
+        onCreated={() => {
+          refreshAccountsAndCounts();
+          showToast('邮箱账号已添加，正在同步文件夹与最新邮件…');
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={(msg) => showToast(msg)}
+      />
+
+      {toast && (
+        <div
+          role="status"
+          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl text-xs font-medium shadow-xl border ${
+            toast.kind === 'err'
+              ? 'bg-red-600 text-white border-red-500'
+              : 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 border-black/10'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+    </div>
+  );
+}

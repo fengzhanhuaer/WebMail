@@ -1,0 +1,363 @@
+import React, { useState } from 'react';
+import {
+  AlertCircle,
+  Archive,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Folder as FolderIcon,
+  Inbox,
+  LogOut,
+  Mail,
+  Moon,
+  PenSquare,
+  Plus,
+  RefreshCw,
+  Send,
+  Settings,
+  ShieldAlert,
+  Star,
+  Sun,
+  Trash2,
+} from 'lucide-react';
+import type { Account, ActiveSelection, Folder, UnifiedCounts } from '../types/mail';
+import { providerLabel } from '../lib/format';
+
+interface SidebarProps {
+  accounts: Account[];
+  unified: UnifiedCounts;
+  selection: ActiveSelection;
+  darkMode: boolean;
+  syncingAny: boolean;
+  onSelect: (sel: ActiveSelection) => void;
+  onCompose: () => void;
+  onSyncAll: () => void;
+  onSyncAccount: (accountId: string) => void;
+  onDeleteAccount: (account: Account) => void;
+  onOpenAddAccount: () => void;
+  onOpenSettings: () => void;
+  onToggleTheme: () => void;
+  onLogout: () => void;
+}
+
+const UNIFIED_ITEMS = [
+  { view: 'unified:inbox', label: '统一收件箱', icon: Inbox, countKey: 'inboxUnread' as const, accent: true },
+  { view: 'unified:starred', label: '星标邮件', icon: Star, countKey: 'starredTotal' as const },
+  { view: 'unified:sent', label: '已发送', icon: Send, countKey: 'sentTotal' as const },
+  { view: 'unified:drafts', label: '草稿箱', icon: FileText, countKey: 'draftsTotal' as const },
+  { view: 'unified:junk', label: '垃圾邮件', icon: ShieldAlert, countKey: 'junkTotal' as const },
+  { view: 'unified:trash', label: '已删除', icon: Trash2, countKey: 'trashTotal' as const },
+];
+
+function folderIcon(role: Folder['role']) {
+  switch (role) {
+    case 'inbox':
+      return Inbox;
+    case 'sent':
+      return Send;
+    case 'drafts':
+      return FileText;
+    case 'trash':
+      return Trash2;
+    case 'junk':
+      return ShieldAlert;
+    case 'archive':
+      return Archive;
+    default:
+      return FolderIcon;
+  }
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  accounts,
+  unified,
+  selection,
+  darkMode,
+  syncingAny,
+  onSelect,
+  onCompose,
+  onSyncAll,
+  onSyncAccount,
+  onDeleteAccount,
+  onOpenAddAccount,
+  onOpenSettings,
+  onToggleTheme,
+  onLogout,
+}) => {
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+
+  const toggleAccount = (id: string) => {
+    setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  return (
+    <aside
+      className="w-[252px] shrink-0 flex flex-col border-r select-none h-full"
+      style={{ background: 'var(--bg-sidebar)', borderColor: 'var(--border-subtle)' }}
+    >
+      {/* Brand + Sync Header */}
+      <div className="px-3.5 pt-3.5 pb-2.5 flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <div
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-white shadow-sm"
+            style={{ background: 'linear-gradient(135deg, #0ea5e9, #2563eb)' }}
+          >
+            <Mail size={15} />
+          </div>
+          <span className="font-bold text-[15px] tracking-tight">ThunderWeb</span>
+        </div>
+        <button
+          type="button"
+          onClick={onSyncAll}
+          title="同步所有邮箱"
+          className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/10 dark:hover:bg-white/10"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          <RefreshCw size={15} className={syncingAny ? 'animate-spin text-blue-500' : ''} />
+        </button>
+      </div>
+
+      {/* Primary Compose Button */}
+      <div className="px-3 pb-3">
+        <button
+          type="button"
+          onClick={onCompose}
+          className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-sm font-semibold text-white shadow-sm transition-all cursor-pointer active:scale-[0.99]"
+          style={{ background: 'var(--accent)' }}
+        >
+          <PenSquare size={16} />
+          <span>写邮件</span>
+        </button>
+      </div>
+
+      {/* Scrollable Tree */}
+      <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-4">
+        {/* Unified Folders (Thunderbird signature feature) */}
+        <div>
+          <div
+            className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            统一文件夹
+          </div>
+          <nav className="space-y-0.5">
+            {UNIFIED_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive = selection.kind === 'unified' && selection.view === item.view;
+              const count = unified[item.countKey] || 0;
+              return (
+                <button
+                  key={item.view}
+                  type="button"
+                  onClick={() => onSelect({ kind: 'unified', view: item.view, title: item.label })}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors cursor-pointer"
+                  style={{
+                    background: isActive ? 'var(--bg-selected)' : 'transparent',
+                    color: isActive ? 'var(--accent)' : 'var(--text-primary)',
+                    fontWeight: isActive || (item.accent && count > 0) ? 600 : 400,
+                  }}
+                >
+                  <Icon size={15} className="shrink-0" />
+                  <span className="truncate flex-1 text-left">{item.label}</span>
+                  {count > 0 && (
+                    <span
+                      className="text-[11px] px-1.5 py-0.5 rounded-full font-semibold leading-none"
+                      style={{
+                        background: item.accent ? 'var(--accent)' : 'var(--border-subtle)',
+                        color: item.accent ? '#fff' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {count > 999 ? '999+' : count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Per-Account Folder Trees */}
+        <div>
+          <div className="px-2 pb-1 flex items-center justify-between">
+            <span
+              className="text-[11px] font-semibold uppercase tracking-wider"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              邮箱账号 ({accounts.length})
+            </span>
+            <button
+              type="button"
+              onClick={onOpenAddAccount}
+              title="添加邮箱账号"
+              className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+              style={{ color: 'var(--accent)' }}
+            >
+              <Plus size={15} />
+            </button>
+          </div>
+
+          {accounts.length === 0 ? (
+            <button
+              type="button"
+              onClick={onOpenAddAccount}
+              className="w-full mt-1 p-3 rounded-xl border border-dashed text-xs text-center transition-colors cursor-pointer hover:border-blue-500"
+              style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}
+            >
+              + 添加 Outlook / Gmail / QQ / 163 邮箱
+            </button>
+          ) : (
+            <div className="space-y-1.5">
+              {accounts.map((acc) => {
+                const isCollapsed = !!collapsed[acc.id];
+                const visibleFolders = (acc.folders || []).filter((f) => f.role !== 'all');
+                return (
+                  <div key={acc.id}>
+                    <div className="group flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5">
+                      <button
+                        type="button"
+                        onClick={() => toggleAccount(acc.id)}
+                        className="p-0.5 cursor-pointer"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                      </button>
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: acc.color }}
+                        title={providerLabel(acc.provider)}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => toggleAccount(acc.id)}
+                        className="flex-1 min-w-0 text-left cursor-pointer"
+                      >
+                        <div className="text-[12.5px] font-semibold truncate">{acc.displayName}</div>
+                        <div className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                          {acc.email}
+                        </div>
+                      </button>
+                      {acc.lastError && (
+                        <span title={`同步异常: ${acc.lastError}`} className="text-red-500 shrink-0">
+                          <AlertCircle size={13} />
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onSyncAccount(acc.id)}
+                        title="同步此账号"
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer transition-opacity"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <RefreshCw size={12} className={acc.syncing ? 'animate-spin opacity-100 text-blue-500' : ''} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteAccount(acc)}
+                        title="移除此账号"
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-red-500/15 text-red-500 cursor-pointer transition-opacity"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+
+                    {!isCollapsed && (
+                      <div className="pl-5 pr-1 mt-0.5 space-y-0.5">
+                        {visibleFolders.length === 0 ? (
+                          <div className="text-[11px] py-1 px-2" style={{ color: 'var(--text-muted)' }}>
+                            {acc.syncing ? '正在同步文件夹…' : '暂无文件夹，点击刷新同步'}
+                          </div>
+                        ) : (
+                          visibleFolders.map((folder) => {
+                            const Icon = folderIcon(folder.role);
+                            const isActive = selection.kind === 'folder' && selection.folderId === folder.id;
+                            return (
+                              <button
+                                key={folder.id}
+                                type="button"
+                                onClick={() =>
+                                  onSelect({
+                                    kind: 'folder',
+                                    accountId: acc.id,
+                                    folderId: folder.id,
+                                    title: folder.displayName,
+                                    accountEmail: acc.email,
+                                  })
+                                }
+                                className="w-full flex items-center gap-2 px-2 py-1 rounded-md text-[12.5px] transition-colors cursor-pointer"
+                                style={{
+                                  background: isActive ? 'var(--bg-selected)' : 'transparent',
+                                  color: isActive ? 'var(--accent)' : 'var(--text-secondary)',
+                                  fontWeight: isActive || folder.unreadCount > 0 ? 600 : 400,
+                                }}
+                              >
+                                <Icon size={13.5} className="shrink-0" />
+                                <span className="truncate flex-1 text-left">{folder.displayName}</span>
+                                {folder.unreadCount > 0 && (
+                                  <span
+                                    className="text-[10.5px] font-semibold"
+                                    style={{ color: isActive ? 'var(--accent)' : 'var(--text-primary)' }}
+                                  >
+                                    {folder.unreadCount}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom Utility Bar */}
+      <div
+        className="px-2.5 py-2 border-t flex items-center justify-between gap-1"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
+        <button
+          type="button"
+          onClick={onOpenAddAccount}
+          className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          <Plus size={14} />
+          <span>添加账号</span>
+        </button>
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            title={darkMode ? '切换到浅色模式' : '切换到深色模式'}
+            className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {darkMode ? <Sun size={15} /> : <Moon size={15} />}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title="系统与 OAuth 设置"
+            className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            <Settings size={15} />
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            title="锁定退出"
+            className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-red-500/10 hover:text-red-500"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            <LogOut size={15} />
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+};

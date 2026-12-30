@@ -1,0 +1,29 @@
+services:
+  thunderweb:
+    build: .
+    container_name: thunderweb
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      PORT: "8080"
+      DATA_DIR: "/data"
+      # 登录账号与密码（强烈建议部署前修改为强密码；修改后重启容器会自动生效）
+      AUTH_USERNAME: "${AUTH_USERNAME:-admin}"
+      AUTH_PASSWORD: "${AUTH_PASSWORD:-admin123}"
+      # 外部访问地址（若使用 Gmail/Outlook OAuth 2.0，请改为你的实际访问域名或 http://localhost:8080）
+      PUBLIC_URL: "${PUBLIC_URL:-http://localhost:8080}"
+      # 加密主密钥（留空时会自动生成并持久化在 /data/.master_key）
+      MASTER_KEY: "${MASTER_KEY:-}"
+      SYNC_INTERVAL_SECONDS: "${SYNC_INTERVAL_SECONDS:-180}"
+      # 可选：也可启动后在网页端「设置 -> OAuth 2.0 配置」中直接填写
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
+      MICROSOFT_CLIENT_ID: "${MICROSOFT_CLIENT_ID:-}"
+      MICROSOFT_CLIENT_SECRET: "${MICROSOFT_CLIENT_SECRET:-}"
+      MICROSOFT_TENANT_ID: "${MICROSOFT_TENANT_ID:-common}"
+    volumes:
+      - thunderweb_data:/data
+
+volumes:
+  thunderweb_data:

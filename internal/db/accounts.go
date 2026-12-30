@@ -1,0 +1,181 @@
+package db
+
+import (
+	"database/sql"
+	"errors"
+	"time"
+)
+
+// Account represents a configured email account stored in SQLite.
+type Account struct {
+	ID              string     `json:"id"`
+	Provider        string     `json:"provider"`
+	DisplayName     string     `json:"displayName"`
+	Email           string     `json:"email"`
+	Color           string     `json:"color"`
+	AuthMethod      string     `json:"authMethod"`
+	IMAPHost        string     `json:"imapHost"`
+	IMAPPort        int        `json:"imapPort"`
+	IMAPSecurity    string     `json:"imapSecurity"`
+	SMTPHost        string     `json:"smtpHost"`
+	SMTPPort        int        `json:"smtpPort"`
+	SMTPSecurity    string     `json:"smtpSecurity"`
+	Username        string     `json:"username"`
+	PasswordEnc     string     `json:"-"`
+	AccessTokenEnc  string     `json:"-"`
+	RefreshTokenEnc string     `json:"-"`
+	TokenExpiry     *time.Time `json:"tokenExpiry,omitempty"`
+	RequiresIMAPID  bool       `json:"requiresImapId"`
+	SyncEnabled     bool       `json:"syncEnabled"`
+	LastSyncAt      *time.Time `json:"lastSyncAt,omitempty"`
+	LastError       string     `json:"lastError"`
+	CreatedAt       time.Time  `json:"createdAt"`
+}
+
+func (s *Store) CreateAccount(a *Account) error {
+	_, err := s.DB.Exec(`
+		INSERT INTO accounts (
+			id, provider, display_name, email, color, auth_method,
+			imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security,
+			username, password_enc, access_token_enc, refresh_token_enc, token_expiry,
+			requires_imap_id, sync_enabled, last_error, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.Provider, a.DisplayName, a.Email, a.Color, a.AuthMethod,
+		a.IMAPHost, a.IMAPPort, a.IMAPSecurity, a.SMTPHost, a.SMTPPort, a.SMTPSecurity,
+		a.Username, a.PasswordEnc, a.AccessTokenEnc, a.RefreshTokenEnc, a.TokenExpiry,
+		boolToInt(a.RequiresIMAPID), boolToInt(a.SyncEnabled), a.LastError, a.CreatedAt.UTC(),
+	)
+	return err
+}
+
+func (s *Store) UpdateAccount(a *Account) error {
+	_, err := s.DB.Exec(`
+		UPDATE accounts SET
+			provider = ?, display_name = ?, email = ?, color = ?, auth_method = ?,
+			imap_host = ?, imap_port = ?, imap_security = ?,
+			smtp_host = ?, smtp_port = ?, smtp_security = ?,
+			username = ?, password_enc = ?, access_token_enc = ?, refresh_token_enc = ?, token_expiry = ?,
+			requires_imap_id = ?, sync_enabled = ?
+		WHERE id = ?`,
+		a.Provider, a.DisplayName, a.Email, a.Color, a.AuthMethod,
+		a.IMAPHost, a.IMAPPort, a.IMAPSecurity,
+		a.SMTPHost, a.SMTPPort, a.SMTPSecurity,
+		a.Username, a.PasswordEnc, a.AccessTokenEnc, a.RefreshTokenEnc, a.TokenExpiry,
+		boolToInt(a.RequiresIMAPID), boolToInt(a.SyncEnabled), a.ID,
+	)
+	return err
+}
+
+func (s *Store) UpdateAccountTokens(id, accessEnc, refreshEnc string, expiry time.Time) error {
+	_, err := s.DB.Exec(`
+		UPDATE accounts SET access_token_enc = ?, refresh_token_enc = ?, token_expiry = ?, last_error = ''
+		WHERE id = ?`,
+		accessEnc, refreshEnc, expiry.UTC(), id,
+	)
+	return err
+}
+
+func (s *Store) UpdateAccountSyncStatus(id string, syncedAt *time.Time, lastErr string) error {
+	if syncedAt != nil {
+		t := syncedAt.UTC()
+		_, err := s.DB.Exec(`UPDATE accounts SET last_sync_at = ?, last_error = ? WHERE id = ?`, t, lastErr, id)
+		return err
+	}
+	_, err := s.DB.Exec(`UPDATE accounts SET last_error = ? WHERE id = ?`, lastErr, id)
+	return err
+}
+
+func (s *Store) DeleteAccount(id string) error {
+	// Clean FTS index entries for this account's messages before cascade delete.
+	_, _ = s.DB.Exec(`DELETE FROM messages_fts WHERE message_id IN (SELECT id FROM messages WHERE account_id = ?)`, id)
+	_, err := s.DB.Exec(`DELETE FROM accounts WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) GetAccount(id string) (*Account, error) {
+	row := s.DB.QueryRow(`
+		SELECT id, provider, display_name, email, color, auth_method,
+			imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security,
+			username, password_enc, access_token_enc, refresh_token_enc, token_expiry,
+			requires_imap_id, sync_enabled, last_sync_at, last_error, created_at
+		FROM accounts WHERE id = ?`, id)
+	a, err := scanAccount(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return a, err
+}
+
+func (s *Store) FindAccountByEmailAndProvider(email, provider string) (*Account, error) {
+	row := s.DB.QueryRow(`
+		SELECT id, provider, display_name, email, color, auth_method,
+			imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security,
+			username, password_enc, access_token_enc, refresh_token_enc, token_expiry,
+			requires_imap_id, sync_enabled, last_sync_at, last_error, created_at
+		FROM accounts WHERE lower(email) = lower(?) AND provider = ? LIMIT 1`, email, provider)
+	a, err := scanAccount(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return a, err
+}
+
+func (s *Store) ListAccounts() ([]*Account, error) {
+	rows, err := s.DB.Query(`
+		SELECT id, provider, display_name, email, color, auth_method,
+			imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security,
+			username, password_enc, access_token_enc, refresh_token_enc, token_expiry,
+			requires_imap_id, sync_enabled, last_sync_at, last_error, created_at
+		FROM accounts ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []*Account
+	for rows.Next() {
+		a, err := scanAccount(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanAccount(sc scanner) (*Account, error) {
+	var a Account
+	var reqID, syncEn int
+	var tokenExp, lastSync sql.NullTime
+	err := sc.Scan(
+		&a.ID, &a.Provider, &a.DisplayName, &a.Email, &a.Color, &a.AuthMethod,
+		&a.IMAPHost, &a.IMAPPort, &a.IMAPSecurity, &a.SMTPHost, &a.SMTPPort, &a.SMTPSecurity,
+		&a.Username, &a.PasswordEnc, &a.AccessTokenEnc, &a.RefreshTokenEnc, &tokenExp,
+		&reqID, &syncEn, &lastSync, &a.LastError, &a.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	a.RequiresIMAPID = reqID != 0
+	a.SyncEnabled = syncEn != 0
+	if tokenExp.Valid {
+		t := tokenExp.Time
+		a.TokenExpiry = &t
+	}
+	if lastSync.Valid {
+		t := lastSync.Time
+		a.LastSyncAt = &t
+	}
+	return &a, nil
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

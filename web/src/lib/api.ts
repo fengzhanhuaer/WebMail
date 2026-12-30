@@ -1,0 +1,136 @@
+import type {
+  Account,
+  Draft,
+  MessageDetail,
+  MessageSummary,
+  ProviderPreset,
+  SettingsData,
+  UnifiedCounts,
+} from '../types/mail';
+
+class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    ...init,
+    headers: {
+      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  const text = await res.text();
+  let data: any = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { error: text };
+  }
+
+  if (!res.ok) {
+    throw new ApiError(res.status, data?.error || `请求失败 (${res.status})`);
+  }
+  return data as T;
+}
+
+export const api = {
+  // Auth
+  authStatus: () => request<{ authenticated: boolean; username?: string }>('/api/auth/status'),
+  authLogin: (username: string, password: string) =>
+    request<{ ok: boolean; username: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  authLogout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  changePassword: (currentPassword: string, newPassword: string, newUsername?: string) =>
+    request<{ ok: boolean }>('/api/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword, newUsername }),
+    }),
+
+  // Providers & Settings
+  getProviders: () =>
+    request<{
+      presets: ProviderPreset[];
+      oauthStatus: Record<string, { configured: boolean; redirectUri: string }>;
+    }>('/api/providers'),
+  getSettings: () => request<SettingsData>('/api/settings'),
+  updateSettings: (payload: any) =>
+    request<SettingsData>('/api/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+
+  // Accounts & OAuth
+  listAccounts: () => request<{ accounts: Account[] }>('/api/accounts'),
+  testAccount: (payload: any) =>
+    request<{ ok: boolean; message: string }>('/api/accounts/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  createAccount: (payload: any) =>
+    request<{ account: Account }>('/api/accounts', { method: 'POST', body: JSON.stringify(payload) }),
+  updateAccount: (id: string, payload: any) =>
+    request<{ account: Account }>(`/api/accounts/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteAccount: (id: string) => request<{ ok: boolean }>(`/api/accounts/${id}`, { method: 'DELETE' }),
+  syncAccount: (id: string) => request<{ ok: boolean; started: boolean }>(`/api/accounts/${id}/sync`, { method: 'POST' }),
+  syncAll: () => request<{ ok: boolean }>('/api/sync', { method: 'POST' }),
+  startOAuth: (provider: string, accountId?: string) =>
+    request<{ authUrl: string }>(
+      `/api/oauth/${provider}/start${accountId ? `?accountId=${encodeURIComponent(accountId)}` : ''}`
+    ),
+
+  // Folders & Messages
+  getFolderSummary: () => request<{ unified: UnifiedCounts }>('/api/folders/summary'),
+  listMessages: (params: {
+    view?: string;
+    folderId?: string;
+    accountId?: string;
+    q?: string;
+    filter?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const usp = new URLSearchParams();
+    if (params.view) usp.set('view', params.view);
+    if (params.folderId) usp.set('folderId', params.folderId);
+    if (params.accountId) usp.set('accountId', params.accountId);
+    if (params.q) usp.set('q', params.q);
+    if (params.filter && params.filter !== 'all') usp.set('filter', params.filter);
+    if (params.limit) usp.set('limit', String(params.limit));
+    if (params.offset) usp.set('offset', String(params.offset));
+    return request<{ messages: MessageSummary[]; total: number }>(`/api/messages?${usp.toString()}`);
+  },
+  getMessage: (id: string, markRead = true) =>
+    request<{ message: MessageDetail }>(`/api/messages/${id}?markRead=${markRead ? '1' : '0'}`),
+  updateFlags: (id: string, flags: { isSeen?: boolean; isFlagged?: boolean }) =>
+    request<{ ok: boolean }>(`/api/messages/${id}/flags`, {
+      method: 'PATCH',
+      body: JSON.stringify(flags),
+    }),
+  moveMessage: (id: string, targetFolderId: string) =>
+    request<{ ok: boolean }>(`/api/messages/${id}/move`, {
+      method: 'POST',
+      body: JSON.stringify({ targetFolderId }),
+    }),
+  deleteMessage: (id: string, permanent = false) =>
+    request<{ ok: boolean }>(`/api/messages/${id}${permanent ? '?permanent=1' : ''}`, {
+      method: 'DELETE',
+    }),
+  sendMessage: (formData: FormData) =>
+    request<{ ok: boolean; message: string }>('/api/messages/send', {
+      method: 'POST',
+      body: formData,
+    }),
+
+  // Drafts
+  listDrafts: (accountId?: string) =>
+    request<{ drafts: Draft[] }>(`/api/drafts${accountId ? `?accountId=${encodeURIComponent(accountId)}` : ''}`),
+  saveDraft: (payload: any) =>
+    request<{ draft: Draft }>('/api/drafts', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteDraft: (id: string) => request<{ ok: boolean }>(`/api/drafts/${id}`, { method: 'DELETE' }),
+};

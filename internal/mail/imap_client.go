@@ -1,0 +1,468 @@
+package mail
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"mime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/emersion/go-message/charset"
+	"github.com/google/uuid"
+
+	"thunderweb/internal/crypto"
+	"thunderweb/internal/db"
+	"thunderweb/internal/oauth"
+)
+
+const initialSyncBatchSize = 50
+
+// ClientService wraps IMAP & SMTP operations using the shared store, vault, and OAuth manager.
+type ClientService struct {
+	Store *db.Store
+	Vault *crypto.Vault
+	OAuth *oauth.Manager
+}
+
+// ConnectIMAP establishes an authenticated IMAP connection for an account.
+// It handles TLS/STARTTLS, Password/XOAUTH2, and RFC 2971 IMAP ID (mandatory for NetEase 163/126).
+func (s *ClientService) ConnectIMAP(ctx context.Context, acc *db.Account) (*imapclient.Client, error) {
+	addr := fmt.Sprintf("%s:%d", acc.IMAPHost, acc.IMAPPort)
+	tlsCfg := &tls.Config{ServerName: acc.IMAPHost, MinVersion: tls.VersionTLS12}
+
+	var c *imapclient.Client
+	var err error
+
+	opts := &imapclient.Options{
+		TLSConfig:   tlsCfg,
+		WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader},
+	}
+	if strings.EqualFold(acc.IMAPSecurity, "starttls") {
+		c, err = imapclient.DialStartTLS(addr, opts)
+		if err != nil {
+			return nil, fmt.Errorf("STARTTLS 连接 IMAP 服务器 %s 失败: %w", addr, err)
+		}
+	} else {
+		c, err = imapclient.DialTLS(addr, opts)
+		if err != nil {
+			return nil, fmt.Errorf("TLS 连接 IMAP 服务器 %s 失败: %w", addr, err)
+		}
+	}
+
+	// Authenticate
+	if acc.AuthMethod == "oauth2" {
+		token, err := s.OAuth.EnsureAccessToken(ctx, acc)
+		if err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+		if err := c.Authenticate(oauth.NewXOAuth2Client(acc.Username, token)); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("IMAP XOAUTH2 认证失败: %w", err)
+		}
+	} else {
+		pass, err := s.Vault.Decrypt(acc.PasswordEnc)
+		if err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("解密邮箱密码失败: %w", err)
+		}
+		if err := c.Login(acc.Username, pass).Wait(); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("IMAP 登录失败（请检查账号与授权码）: %w", err)
+		}
+	}
+
+	// Send RFC 2971 IMAP ID for NetEase 163/126 (or whenever server advertises ID capability)
+	caps, _ := c.Capability().Wait()
+	if acc.RequiresIMAPID || (caps != nil && caps.Has(imap.CapID)) {
+		_, _ = c.ID(&imap.IDData{
+			Name:    "ThunderWeb",
+			Version: "1.0.0",
+			Vendor:  "ThunderWeb",
+			Address: acc.Email,
+		}).Wait()
+	}
+
+	return c, nil
+}
+
+// TestConnection verifies IMAP login (and mailbox listing) for a candidate account.
+func (s *ClientService) TestConnection(ctx context.Context, acc *db.Account) error {
+	c, err := s.ConnectIMAP(ctx, acc)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = c.Logout().Wait()
+		_ = c.Close()
+	}()
+
+	// Verify we can list mailboxes (163 rejects SELECT without ID, so also test INBOX select)
+	if _, err := c.List("", "*", nil).Collect(); err != nil {
+		return fmt.Errorf("获取文件夹列表失败: %w", err)
+	}
+	if _, err := c.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		return fmt.Errorf("打开收件箱 (INBOX) 失败: %w", err)
+	}
+	return nil
+}
+
+// SyncAccount syncs folder list and recent/new messages for a single account.
+func (s *ClientService) SyncAccount(ctx context.Context, acc *db.Account) (int, error) {
+	c, err := s.ConnectIMAP(ctx, acc)
+	if err != nil {
+		_ = s.Store.UpdateAccountSyncStatus(acc.ID, nil, err.Error())
+		return 0, err
+	}
+	defer func() {
+		_ = c.Logout().Wait()
+		_ = c.Close()
+	}()
+
+	// 1. Discover & upsert folders
+	mailboxes, err := c.List("", "*", &imap.ListOptions{ReturnStatus: &imap.StatusOptions{NumMessages: true, NumUnseen: true}}).Collect()
+	if err != nil {
+		_ = s.Store.UpdateAccountSyncStatus(acc.ID, nil, err.Error())
+		return 0, fmt.Errorf("列出文件夹失败: %w", err)
+	}
+
+	var syncedFolders []*db.Folder
+	for _, mb := range mailboxes {
+		if slices.Contains(mb.Attrs, imap.MailboxAttrNoSelect) {
+			continue
+		}
+		role, displayName, sortOrder := classifyFolder(mb.Mailbox, mb.Attrs)
+		f, err := s.Store.UpsertFolder(&db.Folder{
+			ID:          uuid.NewString(),
+			AccountID:   acc.ID,
+			RemoteName:  mb.Mailbox,
+			DisplayName: displayName,
+			Role:        role,
+			Delimiter:   string(mb.Delim),
+			SortOrder:   sortOrder,
+		})
+		if err != nil {
+			continue
+		}
+		syncedFolders = append(syncedFolders, f)
+	}
+
+	// Sort folders so INBOX syncs first, then Sent, Drafts, Trash, Junk, custom
+	slices.SortFunc(syncedFolders, func(a, b *db.Folder) int {
+		if a.SortOrder != b.SortOrder {
+			return a.SortOrder - b.SortOrder
+		}
+		return strings.Compare(a.DisplayName, b.DisplayName)
+	})
+
+	newCount := 0
+	for _, folder := range syncedFolders {
+		if ctx.Err() != nil {
+			break
+		}
+		// Skip Gmail's "All Mail" duplicate folder to avoid doubling storage; keep Inbox/Sent/Drafts/Trash/Junk/Custom
+		if folder.Role == "all" {
+			continue
+		}
+		n, err := s.syncFolder(ctx, c, acc, folder)
+		if err != nil {
+			// Don't abort entire account if one minor folder fails
+			continue
+		}
+		newCount += n
+	}
+
+	now := time.Now().UTC()
+	_ = s.Store.UpdateAccountSyncStatus(acc.ID, &now, "")
+	return newCount, nil
+}
+
+func (s *ClientService) syncFolder(ctx context.Context, c *imapclient.Client, acc *db.Account, folder *db.Folder) (int, error) {
+	sel, err := c.Select(folder.RemoteName, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		return 0, err
+	}
+	if sel.NumMessages == 0 {
+		_ = s.Store.UpdateFolderSyncState(folder.ID, sel.UIDValidity, 0)
+		_ = s.Store.RefreshFolderCounts(folder.ID)
+		return 0, nil
+	}
+
+	lastUID := folder.LastUID
+	if folder.UIDValidity != 0 && folder.UIDValidity != sel.UIDValidity {
+		lastUID = 0
+	}
+
+	// Search all UIDs or UIDs > lastUID
+	var uidsToFetch []imap.UID
+	if lastUID == 0 {
+		// Fetch latest initialSyncBatchSize messages by sequence number
+		startSeq := uint32(1)
+		if sel.NumMessages > initialSyncBatchSize {
+			startSeq = sel.NumMessages - initialSyncBatchSize + 1
+		}
+		var seqSet imap.SeqSet
+		seqSet.AddRange(startSeq, sel.NumMessages)
+		msgs, err := c.Fetch(seqSet, &imap.FetchOptions{UID: true}).Collect()
+		if err != nil {
+			return 0, err
+		}
+		for _, m := range msgs {
+			if m.UID != 0 {
+				uidsToFetch = append(uidsToFetch, m.UID)
+			}
+		}
+	} else {
+		var uidRange imap.UIDSet
+		uidRange.AddRange(imap.UID(lastUID+1), 0) // 0 means * (max UID)
+		searchData, err := c.UIDSearch(&imap.SearchCriteria{UID: []imap.UIDSet{uidRange}}, nil).Wait()
+		if err != nil {
+			return 0, err
+		}
+		for _, uid := range searchData.AllUIDs() {
+			if uint32(uid) > lastUID {
+				uidsToFetch = append(uidsToFetch, uid)
+			}
+		}
+	}
+
+	if len(uidsToFetch) == 0 {
+		_ = s.Store.UpdateFolderSyncState(folder.ID, sel.UIDValidity, lastUID)
+		_ = s.Store.RefreshFolderCounts(folder.ID)
+		return 0, nil
+	}
+
+	// Cap batch if a folder suddenly has hundreds of unseen messages
+	if len(uidsToFetch) > 80 {
+		uidsToFetch = uidsToFetch[len(uidsToFetch)-80:]
+	}
+
+	var fetchUIDSet imap.UIDSet
+	for _, uid := range uidsToFetch {
+		fetchUIDSet.AddNum(uid)
+	}
+
+	bodySection := &imap.FetchItemBodySection{Peek: true}
+	fetchCmd := c.Fetch(fetchUIDSet, &imap.FetchOptions{
+		UID:         true,
+		Flags:       true,
+		BodySection: []*imap.FetchItemBodySection{bodySection},
+	})
+
+	fetchedCount := 0
+	maxUID := lastUID
+
+	for {
+		msg := fetchCmd.Next()
+		if msg == nil {
+			break
+		}
+		buf, err := msg.Collect()
+		if err != nil {
+			continue
+		}
+		rawBody := buf.FindBodySection(bodySection)
+		if len(rawBody) == 0 {
+			continue
+		}
+
+		detail, err := ParseRawMessage(rawBody, s.Store.DataDir, acc.ID, folder.ID, uint32(buf.UID))
+		if err != nil {
+			continue
+		}
+		for _, fl := range buf.Flags {
+			switch fl {
+			case imap.FlagSeen:
+				detail.IsSeen = true
+			case imap.FlagFlagged:
+				detail.IsFlagged = true
+			case imap.FlagAnswered:
+				detail.IsAnswered = true
+			case imap.FlagDraft:
+				detail.IsDraft = true
+			}
+		}
+
+		if err := s.Store.UpsertMessage(detail); err == nil {
+			fetchedCount++
+			if uint32(buf.UID) > maxUID {
+				maxUID = uint32(buf.UID)
+			}
+		}
+	}
+	_ = fetchCmd.Close()
+
+	_ = s.Store.UpdateFolderSyncState(folder.ID, sel.UIDValidity, maxUID)
+	_ = s.Store.RefreshFolderCounts(folder.ID)
+	return fetchedCount, nil
+}
+
+// SetRemoteFlags syncs \Seen or \Flagged changes back to the IMAP server.
+func (s *ClientService) SetRemoteFlags(ctx context.Context, acc *db.Account, folder *db.Folder, uid uint32, isSeen, isFlagged *bool) error {
+	c, err := s.ConnectIMAP(ctx, acc)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = c.Logout().Wait()
+		_ = c.Close()
+	}()
+
+	if _, err := c.Select(folder.RemoteName, nil).Wait(); err != nil {
+		return err
+	}
+
+	var uidSet imap.UIDSet
+	uidSet.AddNum(imap.UID(uid))
+
+	if isSeen != nil {
+		op := imap.StoreFlagsDel
+		if *isSeen {
+			op = imap.StoreFlagsAdd
+		}
+		if err := c.Store(uidSet, &imap.StoreFlags{Op: op, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
+			return err
+		}
+	}
+	if isFlagged != nil {
+		op := imap.StoreFlagsDel
+		if *isFlagged {
+			op = imap.StoreFlagsAdd
+		}
+		if err := c.Store(uidSet, &imap.StoreFlags{Op: op, Silent: true, Flags: []imap.Flag{imap.FlagFlagged}}, nil).Close(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MoveRemoteMessage moves a message between folders on the IMAP server.
+func (s *ClientService) MoveRemoteMessage(ctx context.Context, acc *db.Account, srcFolder, dstFolder *db.Folder, uid uint32) error {
+	c, err := s.ConnectIMAP(ctx, acc)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = c.Logout().Wait()
+		_ = c.Close()
+	}()
+
+	if _, err := c.Select(srcFolder.RemoteName, nil).Wait(); err != nil {
+		return err
+	}
+
+	var uidSet imap.UIDSet
+	uidSet.AddNum(imap.UID(uid))
+
+	// Try IMAP MOVE first; fallback to COPY + \Deleted + EXPUNGE
+	if _, err := c.Move(uidSet, dstFolder.RemoteName).Wait(); err != nil {
+		if _, copyErr := c.Copy(uidSet, dstFolder.RemoteName).Wait(); copyErr != nil {
+			return copyErr
+		}
+		_ = c.Store(uidSet, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Close()
+		_ = c.Expunge().Close()
+	}
+	return nil
+}
+
+// DeleteRemoteMessage deletes a message permanently from the IMAP folder.
+func (s *ClientService) DeleteRemoteMessage(ctx context.Context, acc *db.Account, folder *db.Folder, uid uint32) error {
+	c, err := s.ConnectIMAP(ctx, acc)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = c.Logout().Wait()
+		_ = c.Close()
+	}()
+
+	if _, err := c.Select(folder.RemoteName, nil).Wait(); err != nil {
+		return err
+	}
+
+	var uidSet imap.UIDSet
+	uidSet.AddNum(imap.UID(uid))
+
+	if err := c.Store(uidSet, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Close(); err != nil {
+		return err
+	}
+	return c.Expunge().Close()
+}
+
+// AppendToSent appends a sent raw RFC 5322 message to the account's Sent folder.
+func (s *ClientService) AppendToSent(ctx context.Context, acc *db.Account, raw []byte) error {
+	sentFolder, err := s.Store.GetFolderByRole(acc.ID, "sent")
+	if err != nil || sentFolder == nil {
+		return nil
+	}
+	c, err := s.ConnectIMAP(ctx, acc)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = c.Logout().Wait()
+		_ = c.Close()
+	}()
+
+	appendCmd := c.Append(sentFolder.RemoteName, int64(len(raw)), &imap.AppendOptions{
+		Flags: []imap.Flag{imap.FlagSeen},
+		Time:  time.Now(),
+	})
+	if _, err := appendCmd.Write(raw); err != nil {
+		return err
+	}
+	if err := appendCmd.Close(); err != nil {
+		return err
+	}
+	_, err = appendCmd.Wait()
+	return err
+}
+
+func classifyFolder(remoteName string, attrs []imap.MailboxAttr) (role, displayName string, sortOrder int) {
+	upper := strings.ToUpper(remoteName)
+	lower := strings.ToLower(remoteName)
+
+	// 1. Check standard IMAP SPECIAL-USE attributes first
+	for _, attr := range attrs {
+		switch attr {
+		case imap.MailboxAttrSent:
+			return "sent", "已发送", 20
+		case imap.MailboxAttrDrafts:
+			return "drafts", "草稿箱", 30
+		case imap.MailboxAttrTrash:
+			return "trash", "已删除", 40
+		case imap.MailboxAttrJunk:
+			return "junk", "垃圾邮件", 50
+		case imap.MailboxAttrArchive:
+			return "archive", "归档", 60
+		case imap.MailboxAttrAll:
+			return "all", "所有邮件", 70
+		}
+	}
+
+	// 2. Name-based fallback for QQ / 163 / Outlook / Gmail
+	switch {
+	case upper == "INBOX":
+		return "inbox", "收件箱", 10
+	case strings.Contains(lower, "sent") || remoteName == "已发送":
+		return "sent", "已发送", 20
+	case strings.Contains(lower, "draft") || remoteName == "草稿箱" || remoteName == "草稿":
+		return "drafts", "草稿箱", 30
+	case strings.Contains(lower, "trash") || strings.Contains(lower, "deleted") || remoteName == "已删除" || remoteName == "废纸篓":
+		return "trash", "已删除", 40
+	case strings.Contains(lower, "junk") || strings.Contains(lower, "spam") || remoteName == "垃圾邮件" || remoteName == "广告邮件":
+		return "junk", "垃圾邮件", 50
+	case strings.Contains(lower, "archive") || remoteName == "归档":
+		return "archive", "归档", 60
+	case strings.Contains(lower, "all mail"):
+		return "all", "所有邮件", 70
+	default:
+		// Strip Gmail prefix for readability
+		clean := strings.TrimPrefix(remoteName, "[Gmail]/")
+		return "custom", clean, 100
+	}
+}

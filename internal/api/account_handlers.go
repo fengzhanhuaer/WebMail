@@ -1,0 +1,438 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"thunderweb/internal/db"
+	"thunderweb/internal/mail"
+	"thunderweb/internal/oauth"
+	"thunderweb/internal/provider"
+)
+
+func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
+	presets := provider.Presets()
+	gmailCfg := s.OAuth.GetProviderConfig("gmail")
+	outlookCfg := s.OAuth.GetProviderConfig("outlook")
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"presets": presets,
+		"oauthStatus": map[string]any{
+			"gmail":   map[string]any{"configured": gmailCfg.Configured, "redirectUri": gmailCfg.RedirectURI},
+			"outlook": map[string]any{"configured": outlookCfg.Configured, "redirectUri": outlookCfg.RedirectURI},
+		},
+	})
+}
+
+type accountWithFolders struct {
+	*db.Account
+	Syncing bool         `json:"syncing"`
+	Folders []*db.Folder `json:"folders"`
+}
+
+func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
+	accounts, err := s.Store.ListAccounts()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	allFolders, err := s.Store.ListFolders("")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	byAcc := make(map[string][]*db.Folder)
+	for _, f := range allFolders {
+		byAcc[f.AccountID] = append(byAcc[f.AccountID], f)
+	}
+
+	out := make([]accountWithFolders, 0, len(accounts))
+	for _, a := range accounts {
+		fs := byAcc[a.ID]
+		if fs == nil {
+			fs = []*db.Folder{}
+		}
+		out = append(out, accountWithFolders{
+			Account: a,
+			Syncing: s.Syncer.IsSyncing(a.ID),
+			Folders: fs,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": out})
+}
+
+type accountPayload struct {
+	Provider       string `json:"provider"`
+	DisplayName    string `json:"displayName"`
+	Email          string `json:"email"`
+	Color          string `json:"color"`
+	AuthMethod     string `json:"authMethod"`
+	IMAPHost       string `json:"imapHost"`
+	IMAPPort       int    `json:"imapPort"`
+	IMAPSecurity   string `json:"imapSecurity"`
+	SMTPHost       string `json:"smtpHost"`
+	SMTPPort       int    `json:"smtpPort"`
+	SMTPSecurity   string `json:"smtpSecurity"`
+	Username       string `json:"username"`
+	Password       string `json:"password"`
+	RequiresIMAPID *bool  `json:"requiresImapId"`
+	SyncEnabled    *bool  `json:"syncEnabled"`
+}
+
+func (s *Server) buildCandidateAccount(p accountPayload) (*db.Account, error) {
+	email := strings.TrimSpace(p.Email)
+	username := strings.TrimSpace(p.Username)
+	if username == "" {
+		username = email
+	}
+	displayName := strings.TrimSpace(p.DisplayName)
+	if displayName == "" {
+		displayName = strings.Split(email, "@")[0]
+	}
+
+	preset := provider.FindPreset(p.Provider)
+	color := strings.TrimSpace(p.Color)
+	if color == "" && preset != nil {
+		color = preset.Color
+	}
+	if color == "" {
+		color = "#0A84FF"
+	}
+
+	imapHost := strings.TrimSpace(p.IMAPHost)
+	imapPort := p.IMAPPort
+	imapSec := p.IMAPSecurity
+	smtpHost := strings.TrimSpace(p.SMTPHost)
+	smtpPort := p.SMTPPort
+	smtpSec := p.SMTPSecurity
+	requiresID := false
+
+	if preset != nil {
+		if imapHost == "" {
+			imapHost = preset.IMAPHost
+		}
+		if imapPort == 0 {
+			imapPort = preset.IMAPPort
+		}
+		if imapSec == "" {
+			imapSec = string(preset.IMAPSecurity)
+		}
+		if smtpHost == "" {
+			smtpHost = preset.SMTPHost
+		}
+		if smtpPort == 0 {
+			smtpPort = preset.SMTPPort
+		}
+		if smtpSec == "" {
+			smtpSec = string(preset.SMTPSecurity)
+		}
+		requiresID = preset.RequiresIMAPID
+	}
+	// Smart auto-detection for 126.com / yeah.net under 163 preset
+	if p.Provider == "163" && strings.HasSuffix(strings.ToLower(email), "@126.com") && imapHost == "imap.163.com" {
+		imapHost = "imap.126.com"
+		smtpHost = "smtp.126.com"
+	} else if p.Provider == "163" && strings.HasSuffix(strings.ToLower(email), "@yeah.net") && imapHost == "imap.163.com" {
+		imapHost = "imap.yeah.net"
+		smtpHost = "smtp.yeah.net"
+	}
+
+	if p.RequiresIMAPID != nil {
+		requiresID = *p.RequiresIMAPID
+	}
+	syncEnabled := true
+	if p.SyncEnabled != nil {
+		syncEnabled = *p.SyncEnabled
+	}
+	authMethod := p.AuthMethod
+	if authMethod == "" {
+		authMethod = "password"
+	}
+
+	passEnc, err := s.Vault.Encrypt(p.Password)
+	if err != nil {
+		return nil, err
+	}
+
+	return &db.Account{
+		ID:             uuid.NewString(),
+		Provider:       p.Provider,
+		DisplayName:    displayName,
+		Email:          email,
+		Color:          color,
+		AuthMethod:     authMethod,
+		IMAPHost:       imapHost,
+		IMAPPort:       imapPort,
+		IMAPSecurity:   imapSec,
+		SMTPHost:       smtpHost,
+		SMTPPort:       smtpPort,
+		SMTPSecurity:   smtpSec,
+		Username:       username,
+		PasswordEnc:    passEnc,
+		RequiresIMAPID: requiresID,
+		SyncEnabled:    syncEnabled,
+		CreatedAt:      time.Now().UTC(),
+	}, nil
+}
+
+func (s *Server) handleTestAccount(w http.ResponseWriter, r *http.Request) {
+	var p accountPayload
+	if err := decodeJSON(r, &p); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if strings.TrimSpace(p.Email) == "" || p.Password == "" {
+		writeError(w, http.StatusBadRequest, "请填写邮箱地址与密码/授权码")
+		return
+	}
+	acc, err := s.buildCandidateAccount(p)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	if err := s.Mail.TestConnection(ctx, acc); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "IMAP 连接与收件箱验证成功！"})
+}
+
+func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
+	var p accountPayload
+	if err := decodeJSON(r, &p); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if strings.TrimSpace(p.Email) == "" {
+		writeError(w, http.StatusBadRequest, "邮箱地址不能为空")
+		return
+	}
+	if p.AuthMethod != "oauth2" && p.Password == "" {
+		writeError(w, http.StatusBadRequest, "密码或授权码不能为空")
+		return
+	}
+
+	acc, err := s.buildCandidateAccount(p)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if acc.IMAPHost == "" || acc.SMTPHost == "" {
+		writeError(w, http.StatusBadRequest, "请填写完整的 IMAP 与 SMTP 服务器地址")
+		return
+	}
+
+	// Verify connection before persisting
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	if err := s.Mail.TestConnection(ctx, acc); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	if err := s.Store.CreateAccount(acc); err != nil {
+		writeError(w, http.StatusInternalServerError, "保存账号失败: "+err.Error())
+		return
+	}
+
+	s.Syncer.Broadcast(mail.Event{Type: "accounts_changed", AccountID: acc.ID})
+	s.Syncer.TriggerAccountSync(acc.ID)
+
+	writeJSON(w, http.StatusCreated, map[string]any{"account": acc})
+}
+
+func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	existing, err := s.Store.GetAccount(id)
+	if err != nil || existing == nil {
+		writeError(w, http.StatusNotFound, "账号不存在")
+		return
+	}
+	var p accountPayload
+	if err := decodeJSON(r, &p); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if strings.TrimSpace(p.DisplayName) != "" {
+		existing.DisplayName = strings.TrimSpace(p.DisplayName)
+	}
+	if strings.TrimSpace(p.Color) != "" {
+		existing.Color = strings.TrimSpace(p.Color)
+	}
+	if strings.TrimSpace(p.IMAPHost) != "" {
+		existing.IMAPHost = strings.TrimSpace(p.IMAPHost)
+	}
+	if p.IMAPPort > 0 {
+		existing.IMAPPort = p.IMAPPort
+	}
+	if p.IMAPSecurity != "" {
+		existing.IMAPSecurity = p.IMAPSecurity
+	}
+	if strings.TrimSpace(p.SMTPHost) != "" {
+		existing.SMTPHost = strings.TrimSpace(p.SMTPHost)
+	}
+	if p.SMTPPort > 0 {
+		existing.SMTPPort = p.SMTPPort
+	}
+	if p.SMTPSecurity != "" {
+		existing.SMTPSecurity = p.SMTPSecurity
+	}
+	if p.Password != "" {
+		enc, err := s.Vault.Encrypt(p.Password)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		existing.PasswordEnc = enc
+	}
+	if p.RequiresIMAPID != nil {
+		existing.RequiresIMAPID = *p.RequiresIMAPID
+	}
+	if p.SyncEnabled != nil {
+		existing.SyncEnabled = *p.SyncEnabled
+	}
+
+	if err := s.Store.UpdateAccount(existing); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.Syncer.Broadcast(mail.Event{Type: "accounts_changed", AccountID: existing.ID})
+	writeJSON(w, http.StatusOK, map[string]any{"account": existing})
+}
+
+func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.Store.DeleteAccount(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.Syncer.Broadcast(mail.Event{Type: "accounts_changed", AccountID: id})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleSyncAccount(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	acc, err := s.Store.GetAccount(id)
+	if err != nil || acc == nil {
+		writeError(w, http.StatusNotFound, "账号不存在")
+		return
+	}
+	started := s.Syncer.TriggerAccountSync(id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": started})
+}
+
+func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
+	s.Syncer.SyncAllAsync()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// OAuth 2.0 Start & Callback
+
+func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
+	prov := r.PathValue("provider")
+	accountID := r.URL.Query().Get("accountId")
+	authURL, err := s.OAuth.StartAuth(prov, accountID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"authUrl": authURL})
+}
+
+func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	prov := r.PathValue("provider")
+	if errDesc := r.URL.Query().Get("error_description"); errDesc != "" {
+		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", errDesc), http.StatusFound)
+		return
+	}
+	if errCode := r.URL.Query().Get("error"); errCode != "" {
+		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", errCode), http.StatusFound)
+		return
+	}
+
+	state := r.URL.Query().Get("state")
+	code := r.URL.Query().Get("code")
+	if state == "" || code == "" {
+		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", "缺少 OAuth 回调参数"), http.StatusFound)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+
+	res, err := s.OAuth.HandleCallback(ctx, prov, state, code)
+	if err != nil {
+		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", err.Error()), http.StatusFound)
+		return
+	}
+
+	accEnc, err := s.Vault.Encrypt(res.Token.AccessToken)
+	if err != nil {
+		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", "加密 Token 失败"), http.StatusFound)
+		return
+	}
+	refEnc, err := s.Vault.Encrypt(res.Token.RefreshToken)
+	if err != nil {
+		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", "加密 Refresh Token 失败"), http.StatusFound)
+		return
+	}
+	expiry := res.Token.Expiry
+	if expiry.IsZero() {
+		expiry = time.Now().Add(50 * time.Minute)
+	}
+
+	preset := provider.FindPreset(prov)
+	var existing *db.Account
+	if res.AccountID != "" {
+		existing, _ = s.Store.GetAccount(res.AccountID)
+	}
+	if existing == nil {
+		existing, _ = s.Store.FindAccountByEmailAndProvider(res.Email, prov)
+	}
+
+	var targetID string
+	if existing != nil {
+		if refEnc == "" {
+			refEnc = existing.RefreshTokenEnc
+		}
+		_ = s.Store.UpdateAccountTokens(existing.ID, accEnc, refEnc, expiry)
+		targetID = existing.ID
+	} else {
+		acc := &db.Account{
+			ID:              uuid.NewString(),
+			Provider:        prov,
+			DisplayName:     res.DisplayName,
+			Email:           res.Email,
+			Color:           preset.Color,
+			AuthMethod:      "oauth2",
+			IMAPHost:        preset.IMAPHost,
+			IMAPPort:        preset.IMAPPort,
+			IMAPSecurity:    string(preset.IMAPSecurity),
+			SMTPHost:        preset.SMTPHost,
+			SMTPPort:        preset.SMTPPort,
+			SMTPSecurity:    string(preset.SMTPSecurity),
+			Username:        res.Email,
+			AccessTokenEnc:  accEnc,
+			RefreshTokenEnc: refEnc,
+			TokenExpiry:     &expiry,
+			SyncEnabled:     true,
+			CreatedAt:       time.Now().UTC(),
+		}
+		if err := s.Store.CreateAccount(acc); err != nil {
+			http.Redirect(w, r, oauth.BuildCallbackRedirect("error", "保存账号失败"), http.StatusFound)
+			return
+		}
+		targetID = acc.ID
+	}
+
+	s.Syncer.Broadcast(mail.Event{Type: "accounts_changed", AccountID: targetID})
+	s.Syncer.TriggerAccountSync(targetID)
+
+	http.Redirect(w, r, oauth.BuildCallbackRedirect("success", res.Email), http.StatusFound)
+}

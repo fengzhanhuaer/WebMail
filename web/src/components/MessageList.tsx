@@ -1,0 +1,294 @@
+import React from 'react';
+import { FileEdit, Paperclip, Search, Star, Trash2, X } from 'lucide-react';
+import type { ActiveSelection, Draft, MessageSummary } from '../types/mail';
+import { formatListDate, providerLabel } from '../lib/format';
+
+interface MessageListProps {
+  selection: ActiveSelection;
+  messages: MessageSummary[];
+  drafts: Draft[];
+  total: number;
+  loading: boolean;
+  selectedMessageId: string | null;
+  searchQuery: string;
+  filter: 'all' | 'unread' | 'starred' | 'attachments';
+  searchInputRef: React.RefObject<HTMLInputElement | null>;
+  onSearchChange: (q: string) => void;
+  onFilterChange: (f: 'all' | 'unread' | 'starred' | 'attachments') => void;
+  onSelectMessage: (msg: MessageSummary) => void;
+  onToggleStar: (msg: MessageSummary, e: React.MouseEvent) => void;
+  onOpenDraft: (draft: Draft) => void;
+  onDeleteDraft: (id: string, e: React.MouseEvent) => void;
+  onLoadMore: () => void;
+}
+
+const FILTERS: Array<{ id: 'all' | 'unread' | 'starred' | 'attachments'; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'unread', label: '未读' },
+  { id: 'starred', label: '星标' },
+  { id: 'attachments', label: '有附件' },
+];
+
+export const MessageList: React.FC<MessageListProps> = ({
+  selection,
+  messages,
+  drafts,
+  total,
+  loading,
+  selectedMessageId,
+  searchQuery,
+  filter,
+  searchInputRef,
+  onSearchChange,
+  onFilterChange,
+  onSelectMessage,
+  onToggleStar,
+  onOpenDraft,
+  onDeleteDraft,
+  onLoadMore,
+}) => {
+  const showDrafts = selection.kind === 'unified' && selection.view === 'unified:drafts';
+  const showAccountBadge = selection.kind === 'unified';
+
+  return (
+    <section
+      className="w-[360px] shrink-0 flex flex-col border-r h-full"
+      style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+    >
+      {/* Folder Title & Search */}
+      <div className="p-3 border-b space-y-2.5 shrink-0" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div className="flex items-baseline justify-between gap-2">
+          <div className="min-w-0">
+            <h1 className="text-[15px] font-bold truncate">{selection.title}</h1>
+            {selection.kind === 'folder' && (
+              <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                {selection.accountEmail}
+              </p>
+            )}
+          </div>
+          <span className="text-xs shrink-0" style={{ color: 'var(--text-muted)' }}>
+            {total + (showDrafts ? drafts.length : 0)} 封
+          </span>
+        </div>
+
+        {/* Full-text Search Box */}
+        <div className="relative">
+          <Search
+            size={14}
+            className="absolute left-2.5 top-1/2 -translate-y-1/2"
+            style={{ color: 'var(--text-muted)' }}
+          />
+          <input
+            ref={searchInputRef}
+            type="search"
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="全文搜索主题、发件人、正文… (按 / 聚焦)"
+            className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border outline-none focus:ring-2 focus:ring-blue-500/35"
+            style={{
+              background: 'var(--bg-app)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)',
+            }}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => onSearchChange('')}
+              aria-label="清空搜索"
+              className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+
+        {/* Quick Filter Chips */}
+        <div className="flex items-center gap-1.5">
+          {FILTERS.map((f) => {
+            const active = filter === f.id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => onFilterChange(f.id)}
+                className="px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer"
+                style={{
+                  background: active ? 'var(--accent-soft)' : 'transparent',
+                  color: active ? 'var(--accent)' : 'var(--text-secondary)',
+                }}
+              >
+                {f.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Scrollable Message List */}
+      <div className="flex-1 overflow-y-auto divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+        {/* Local Drafts Section when viewing Unified Drafts */}
+        {showDrafts && drafts.length > 0 && (
+          <div>
+            <div
+              className="px-3 py-1.5 text-[11px] font-semibold"
+              style={{ background: 'var(--bg-app)', color: 'var(--text-muted)' }}
+            >
+              本地草稿 ({drafts.length})
+            </div>
+            {drafts.map((d) => (
+              <div
+                key={d.id}
+                onClick={() => onOpenDraft(d)}
+                className="px-3 py-2.5 cursor-pointer flex items-start gap-2 hover:bg-black/5 dark:hover:bg-white/5 border-b"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <FileEdit size={15} className="mt-0.5 shrink-0 text-amber-500" />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-semibold truncate">
+                      {d.subject || '(无主题草稿)'}
+                    </span>
+                    <span className="text-[11px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+                      {formatListDate(d.updatedAt)}
+                    </span>
+                  </div>
+                  <p className="text-xs truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    收件人: {d.to?.map((x) => x.email).join(', ') || '(未填写)'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => onDeleteDraft(d.id, e)}
+                  title="删除草稿"
+                  className="p-1 rounded hover:bg-red-500/15 text-red-500 cursor-pointer"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {loading && messages.length === 0 ? (
+          <div className="p-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+            正在加载邮件…
+          </div>
+        ) : messages.length === 0 && (!showDrafts || drafts.length === 0) ? (
+          <div className="p-10 text-center space-y-2">
+            <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+              {searchQuery ? '未找到匹配的邮件' : '此文件夹暂无邮件'}
+            </p>
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              {searchQuery ? '尝试更换关键词或清除筛选条件' : '添加账号后点击左上角刷新即可同步最新邮件'}
+            </p>
+          </div>
+        ) : (
+          <>
+            {messages.map((msg) => {
+              const isSelected = msg.id === selectedMessageId;
+              const unread = !msg.isSeen;
+              return (
+                <div
+                  key={msg.id}
+                  onClick={() => onSelectMessage(msg)}
+                  className="px-3 py-2.5 cursor-pointer transition-colors relative border-b"
+                  style={{
+                    background: isSelected ? 'var(--bg-selected)' : 'transparent',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  {/* Unread left bar */}
+                  {unread && (
+                    <span
+                      className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r"
+                      style={{ background: 'var(--accent)' }}
+                    />
+                  )}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {unread && (
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ background: 'var(--accent)' }} />
+                      )}
+                      <span
+                        className={`text-[13px] truncate ${unread ? 'font-bold' : 'font-medium'}`}
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {msg.fromName || msg.fromEmail || '(未知发件人)'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {msg.hasAttachments && (
+                        <Paperclip size={12} style={{ color: 'var(--text-muted)' }} />
+                      )}
+                      <span
+                        className="text-[11px]"
+                        style={{ color: unread ? 'var(--accent)' : 'var(--text-muted)', fontWeight: unread ? 600 : 400 }}
+                      >
+                        {formatListDate(msg.date)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 mt-0.5">
+                    <div
+                      className={`text-[12.5px] truncate ${unread ? 'font-semibold' : ''}`}
+                      style={{ color: unread ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+                    >
+                      {msg.subject || '(无主题)'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => onToggleStar(msg, e)}
+                      aria-label={msg.isFlagged ? '取消星标' : '加星标'}
+                      className="shrink-0 p-0.5 cursor-pointer"
+                    >
+                      <Star
+                        size={13.5}
+                        className={msg.isFlagged ? 'fill-amber-400 text-amber-400' : 'text-slate-400 hover:text-amber-400'}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 mt-1">
+                    <p className="text-[11.5px] truncate flex-1" style={{ color: 'var(--text-muted)' }}>
+                      {msg.snippet || '（无正文预览）'}
+                    </p>
+                    {showAccountBadge && (
+                      <span
+                        className="text-[10px] px-1.5 py-0.5 rounded shrink-0 font-medium"
+                        style={{
+                          background: `${msg.accountColor}1A`,
+                          color: msg.accountColor,
+                        }}
+                        title={`${msg.accountEmail} (${providerLabel(msg.provider)})`}
+                      >
+                        {msg.accountName}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {messages.length < total && (
+              <div className="p-3 text-center">
+                <button
+                  type="button"
+                  onClick={onLoadMore}
+                  disabled={loading}
+                  className="px-4 py-1.5 text-xs font-medium rounded-lg border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                  style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}
+                >
+                  {loading ? '加载中…' : `加载更多 (${messages.length}/${total})`}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </section>
+  );
+};

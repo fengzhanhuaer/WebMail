@@ -1,0 +1,312 @@
+package mail
+
+import (
+	"bytes"
+	"fmt"
+	"html"
+	"io"
+	"mime"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/emersion/go-message/charset"
+	"github.com/emersion/go-message/mail"
+	"github.com/google/uuid"
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/korean"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
+	"golang.org/x/text/encoding/unicode"
+
+	"thunderweb/internal/db"
+)
+
+func init() {
+	// Register Chinese, Japanese, Korean, and Windows charsets so QQ/163/legacy emails never garble.
+	charsets := map[string]encoding.Encoding{
+		"gb18030":      simplifiedchinese.GB18030,
+		"gbk":          simplifiedchinese.GBK,
+		"gb2312":       simplifiedchinese.GB18030, // GB18030 is a strict superset of GB2312/GBK
+		"gb_2312":      simplifiedchinese.GB18030,
+		"gb_2312-80":   simplifiedchinese.GB18030,
+		"csgb2312":     simplifiedchinese.GB18030,
+		"hz-gb-2312":   simplifiedchinese.HZGB2312,
+		"big5":         traditionalchinese.Big5,
+		"big5-hkscs":   traditionalchinese.Big5,
+		"euc-jp":       japanese.EUCJP,
+		"shift_jis":    japanese.ShiftJIS,
+		"shift-jis":    japanese.ShiftJIS,
+		"iso-2022-jp":  japanese.ISO2022JP,
+		"euc-kr":       korean.EUCKR,
+		"ks_c_5601-1987": korean.EUCKR,
+		"windows-1250": charmap.Windows1250,
+		"windows-1251": charmap.Windows1251,
+		"windows-1252": charmap.Windows1252,
+		"windows-1254": charmap.Windows1254,
+		"iso-8859-1":   charmap.ISO8859_1,
+		"iso-8859-2":   charmap.ISO8859_2,
+		"iso-8859-15":  charmap.ISO8859_15,
+		"koi8-r":       charmap.KOI8R,
+		"utf-16":       unicode.UTF16(unicode.LittleEndian, unicode.UseBOM),
+		"utf-16le":     unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM),
+		"utf-16be":     unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM),
+	}
+	for name, enc := range charsets {
+		charset.RegisterEncoding(name, enc)
+	}
+}
+
+var (
+	reStyleScript = regexp.MustCompile(`(?is)<(script|style|head)[^>]*>.*?</(script|style|head)>`)
+	reHTMLTags    = regexp.MustCompile(`(?s)<[^>]*>`)
+	reMultiSpace  = regexp.MustCompile(`\s+`)
+)
+
+// ParseRawMessage parses an RFC 5322 email into a db.MessageDetail and stores attachments on disk.
+func ParseRawMessage(raw []byte, dataDir, accountID, folderID string, uid uint32) (*db.MessageDetail, error) {
+	msgID := uuid.NewString()
+	mr, err := mail.CreateReader(bytes.NewReader(raw))
+	if err != nil {
+		// Graceful fallback if MIME headers are slightly malformed
+		snippet := makeSnippet(string(raw), "")
+		return &db.MessageDetail{
+			MessageSummary: db.MessageSummary{
+				ID:        msgID,
+				AccountID: accountID,
+				FolderID:  folderID,
+				UID:       uid,
+				Subject:   "(解析异常的邮件)",
+				Snippet:   snippet,
+				Date:      time.Now().UTC(),
+				SizeBytes: int64(len(raw)),
+			},
+			BodyText: string(raw),
+		}, nil
+	}
+
+	h := mr.Header
+	subject, _ := h.Subject()
+	subject = strings.TrimSpace(subject)
+	if subject == "" {
+		subject = "(无主题)"
+	}
+
+	date, err := h.Date()
+	if err != nil || date.IsZero() {
+		date = time.Now().UTC()
+	}
+
+	var fromName, fromEmail string
+	if fromList, err := h.AddressList("From"); err == nil && len(fromList) > 0 {
+		fromName = strings.TrimSpace(fromList[0].Name)
+		fromEmail = strings.TrimSpace(fromList[0].Address)
+	}
+	toAddrs := parseAddrList(h, "To")
+	ccAddrs := parseAddrList(h, "Cc")
+	bccAddrs := parseAddrList(h, "Bcc")
+
+	var replyTo string
+	if rt, err := h.AddressList("Reply-To"); err == nil && len(rt) > 0 {
+		replyTo = rt[0].Address
+	}
+
+	messageIDHeader, _ := h.MessageID()
+	inReplyTo := strings.TrimSpace(h.Get("In-Reply-To"))
+	references := strings.TrimSpace(h.Get("References"))
+
+	var bodyTextBuilder, bodyHTMLBuilder strings.Builder
+	var attachments []db.Attachment
+	hasNonInlineAtt := false
+
+	attDir := filepath.Join(dataDir, "attachments", accountID)
+
+	for {
+		p, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			// Continue with what we already parsed rather than failing the whole message
+			break
+		}
+
+		switch ph := p.Header.(type) {
+		case *mail.InlineHeader:
+			ct, _, _ := ph.ContentType()
+			ct = strings.ToLower(ct)
+			b, _ := io.ReadAll(io.LimitReader(p.Body, 16*1024*1024))
+			if strings.HasPrefix(ct, "text/html") {
+				bodyHTMLBuilder.Write(b)
+			} else if strings.HasPrefix(ct, "text/plain") || ct == "" {
+				bodyTextBuilder.Write(b)
+			} else {
+				// Inline image or embedded binary (cid:)
+				cid := strings.Trim(strings.TrimSpace(ph.Get("Content-ID")), "<>")
+				filename := decodeFilename(ph.Get("Content-Disposition"), ct)
+				if att, err := saveAttachmentFile(attDir, msgID, filename, ct, cid, true, b); err == nil {
+					attachments = append(attachments, att)
+				}
+			}
+
+		case *mail.AttachmentHeader:
+			filename, _ := ph.Filename()
+			ct, _, _ := ph.ContentType()
+			if filename == "" {
+				filename = decodeFilename(ph.Get("Content-Disposition"), ct)
+			}
+			cid := strings.Trim(strings.TrimSpace(ph.Get("Content-ID")), "<>")
+			disp, _, _ := ph.ContentDisposition()
+			isInline := strings.EqualFold(disp, "inline") && cid != ""
+			b, _ := io.ReadAll(io.LimitReader(p.Body, 32*1024*1024))
+			if att, err := saveAttachmentFile(attDir, msgID, filename, ct, cid, isInline, b); err == nil {
+				attachments = append(attachments, att)
+				if !isInline {
+					hasNonInlineAtt = true
+				}
+			}
+		}
+	}
+
+	bodyText := bodyTextBuilder.String()
+	bodyHTML := bodyHTMLBuilder.String()
+
+	// Rewrite cid: inline image references to our local authenticated attachment endpoint
+	if bodyHTML != "" && len(attachments) > 0 {
+		for _, att := range attachments {
+			if att.ContentID != "" {
+				apiURL := fmt.Sprintf("/api/attachments/%s?inline=1", att.ID)
+				bodyHTML = strings.ReplaceAll(bodyHTML, "cid:"+att.ContentID, apiURL)
+				bodyHTML = strings.ReplaceAll(bodyHTML, "CID:"+att.ContentID, apiURL)
+			}
+		}
+	}
+
+	if bodyText == "" && bodyHTML != "" {
+		bodyText = stripHTMLToText(bodyHTML)
+	}
+
+	detail := &db.MessageDetail{
+		MessageSummary: db.MessageSummary{
+			ID:             msgID,
+			AccountID:      accountID,
+			FolderID:       folderID,
+			UID:            uid,
+			Subject:        subject,
+			FromName:       fromName,
+			FromEmail:      fromEmail,
+			To:             toAddrs,
+			Snippet:        makeSnippet(bodyText, bodyHTML),
+			Date:           date.UTC(),
+			SizeBytes:      int64(len(raw)),
+			HasAttachments: hasNonInlineAtt,
+		},
+		MessageIDHeader:  messageIDHeader,
+		InReplyTo:        inReplyTo,
+		ReferencesHeader: references,
+		Cc:               ccAddrs,
+		Bcc:              bccAddrs,
+		ReplyTo:          replyTo,
+		BodyText:         bodyText,
+		BodyHTML:         bodyHTML,
+		Attachments:      attachments,
+	}
+	return detail, nil
+}
+
+func parseAddrList(h mail.Header, key string) []db.Address {
+	addrs, err := h.AddressList(key)
+	if err != nil || len(addrs) == 0 {
+		return []db.Address{}
+	}
+	out := make([]db.Address, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, db.Address{
+			Name:  strings.TrimSpace(a.Name),
+			Email: strings.TrimSpace(a.Address),
+		})
+	}
+	return out
+}
+
+func saveAttachmentFile(attDir, msgID, filename, contentType, cid string, isInline bool, data []byte) (db.Attachment, error) {
+	if err := os.MkdirAll(attDir, 0o700); err != nil {
+		return db.Attachment{}, err
+	}
+	attID := uuid.NewString()
+	safeName := sanitizeFilename(filename)
+	if safeName == "" {
+		safeName = "attachment.bin"
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	diskPath := filepath.Join(attDir, attID+"_"+safeName)
+	if err := os.WriteFile(diskPath, data, 0o600); err != nil {
+		return db.Attachment{}, err
+	}
+	return db.Attachment{
+		ID:          attID,
+		MessageID:   msgID,
+		Filename:    safeName,
+		ContentType: contentType,
+		ContentID:   cid,
+		IsInline:    isInline,
+		SizeBytes:   int64(len(data)),
+		StoragePath: diskPath,
+	}, nil
+}
+
+func decodeFilename(dispHeader, contentType string) string {
+	if dispHeader != "" {
+		if _, params, err := mime.ParseMediaType(dispHeader); err == nil {
+			if fn := params["filename"]; fn != "" {
+				return fn
+			}
+		}
+	}
+	if contentType != "" {
+		if _, params, err := mime.ParseMediaType(contentType); err == nil {
+			if fn := params["name"]; fn != "" {
+				return fn
+			}
+		}
+	}
+	return "attachment"
+}
+
+func sanitizeFilename(name string) string {
+	name = filepath.Base(strings.TrimSpace(name))
+	replacer := strings.NewReplacer("/", "_", "\\", "_", "..", "_", "\x00", "", ":", "_", "*", "_", "?", "_", "\"", "_", "<", "_", ">", "_", "|", "_")
+	name = replacer.Replace(name)
+	if len(name) > 120 {
+		ext := filepath.Ext(name)
+		name = name[:100] + ext
+	}
+	return name
+}
+
+func stripHTMLToText(rawHTML string) string {
+	s := reStyleScript.ReplaceAllString(rawHTML, " ")
+	s = reHTMLTags.ReplaceAllString(s, " ")
+	s = html.UnescapeString(s)
+	s = reMultiSpace.ReplaceAllString(s, " ")
+	return strings.TrimSpace(s)
+}
+
+func makeSnippet(bodyText, bodyHTML string) string {
+	src := strings.TrimSpace(bodyText)
+	if src == "" {
+		src = stripHTMLToText(bodyHTML)
+	}
+	src = reMultiSpace.ReplaceAllString(src, " ")
+	runes := []rune(src)
+	if len(runes) > 160 {
+		return string(runes[:160]) + "…"
+	}
+	return src
+}

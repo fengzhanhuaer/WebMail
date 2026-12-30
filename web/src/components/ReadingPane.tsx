@@ -1,0 +1,366 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Code,
+  Download,
+  FolderInput,
+  Forward,
+  Image as ImageIcon,
+  Mail,
+  MailOpen,
+  Paperclip,
+  Plus,
+  Reply,
+  ReplyAll,
+  Shield,
+  Star,
+  Trash2,
+} from 'lucide-react';
+import type { Account, MessageDetail } from '../types/mail';
+import { formatAddress, formatBytes, formatFullDate, getInitials, providerLabel } from '../lib/format';
+import { buildEmailIframeSrcDoc, hasRemoteImages, sanitizeEmailHTML } from '../lib/sanitize';
+
+interface ReadingPaneProps {
+  message: MessageDetail | null;
+  loading: boolean;
+  accounts: Account[];
+  darkMode: boolean;
+  onReply: (msg: MessageDetail, replyAll: boolean) => void;
+  onForward: (msg: MessageDetail) => void;
+  onToggleSeen: (msg: MessageDetail) => void;
+  onToggleStar: (msg: MessageDetail) => void;
+  onMove: (msg: MessageDetail, targetFolderId: string) => void;
+  onDelete: (msg: MessageDetail) => void;
+  onOpenAddAccount: () => void;
+}
+
+export const ReadingPane: React.FC<ReadingPaneProps> = ({
+  message,
+  loading,
+  accounts,
+  darkMode,
+  onReply,
+  onForward,
+  onToggleSeen,
+  onToggleStar,
+  onMove,
+  onDelete,
+  onOpenAddAccount,
+}) => {
+  const [allowRemoteImages, setAllowRemoteImages] = useState(false);
+  const [plainMode, setPlainMode] = useState(false);
+  const [sanitizedSrcDoc, setSanitizedSrcDoc] = useState('');
+  const [moveOpen, setMoveOpen] = useState(false);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+
+  useEffect(() => {
+    setAllowRemoteImages(false);
+    setPlainMode(false);
+    setMoveOpen(false);
+  }, [message?.id]);
+
+  const containsRemoteImages = useMemo(() => {
+    return message?.bodyHtml ? hasRemoteImages(message.bodyHtml) : false;
+  }, [message?.bodyHtml]);
+
+  useEffect(() => {
+    let active = true;
+    if (!message?.bodyHtml || plainMode) {
+      setSanitizedSrcDoc('');
+      return;
+    }
+    sanitizeEmailHTML(message.bodyHtml, allowRemoteImages).then((clean) => {
+      if (active) {
+        setSanitizedSrcDoc(buildEmailIframeSrcDoc(clean, darkMode));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [message?.bodyHtml, allowRemoteImages, plainMode, darkMode]);
+
+  const accountFolders = useMemo(() => {
+    if (!message) return [];
+    const acc = accounts.find((a) => a.id === message.accountId);
+    return (acc?.folders || []).filter((f) => f.id !== message.folderId && f.role !== 'all');
+  }, [accounts, message]);
+
+  const downloadableAttachments = useMemo(() => {
+    if (!message?.attachments) return [];
+    return message.attachments.filter((a) => !a.isInline);
+  }, [message?.attachments]);
+
+  if (loading) {
+    return (
+      <main className="flex-1 flex items-center justify-center" style={{ background: 'var(--bg-app)' }}>
+        <div className="text-sm" style={{ color: 'var(--text-muted)' }}>
+          正在读取邮件内容…
+        </div>
+      </main>
+    );
+  }
+
+  if (!message) {
+    return (
+      <main className="flex-1 flex flex-col items-center justify-center p-8 text-center" style={{ background: 'var(--bg-app)' }}>
+        <div
+          className="w-16 h-16 rounded-2xl flex items-center justify-center mb-4"
+          style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+        >
+          <Mail size={32} />
+        </div>
+        <h2 className="text-lg font-semibold">
+          {accounts.length === 0 ? '欢迎使用 ThunderWeb' : '选择一封邮件开始阅读'}
+        </h2>
+        <p className="text-sm mt-1.5 max-w-md" style={{ color: 'var(--text-muted)' }}>
+          {accounts.length === 0
+            ? '支持 Outlook（OAuth 2.0）、Gmail（OAuth 2.0 / 应用专用密码）、QQ 邮箱与网易 163 邮箱，所有邮件本地缓存且支持全文检索。'
+            : '使用键盘 J / K 快速切换邮件，C 快速写信，/ 搜索全文。'}
+        </p>
+        {accounts.length === 0 && (
+          <button
+            type="button"
+            onClick={onOpenAddAccount}
+            className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold text-white shadow cursor-pointer"
+            style={{ background: 'var(--accent)' }}
+          >
+            <Plus size={16} />
+            <span>添加第一个邮箱账号</span>
+          </button>
+        )}
+      </main>
+    );
+  }
+
+  return (
+    <main className="flex-1 flex flex-col min-w-0 h-full" style={{ background: 'var(--bg-surface)' }}>
+      {/* Thunderbird Action Toolbar */}
+      <div
+        className="px-4 py-2.5 border-b flex items-center justify-between gap-2 flex-wrap shrink-0"
+        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-app)' }}
+      >
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <ToolbarBtn icon={Reply} label="回复" onClick={() => onReply(message, false)} />
+          <ToolbarBtn icon={ReplyAll} label="全部回复" onClick={() => onReply(message, true)} />
+          <ToolbarBtn icon={Forward} label="转发" onClick={() => onForward(message)} />
+
+          <div className="w-px h-5 mx-1" style={{ background: 'var(--border-strong)' }} />
+
+          <ToolbarBtn
+            icon={message.isSeen ? Mail : MailOpen}
+            label={message.isSeen ? '标为未读' : '标为已读'}
+            onClick={() => onToggleSeen(message)}
+          />
+          <ToolbarBtn
+            icon={Star}
+            label={message.isFlagged ? '取消星标' : '加星标'}
+            active={message.isFlagged}
+            onClick={() => onToggleStar(message)}
+          />
+
+          {/* Move to Folder Dropdown */}
+          <div className="relative">
+            <ToolbarBtn icon={FolderInput} label="移动到" onClick={() => setMoveOpen((v) => !v)} />
+            {moveOpen && (
+              <div
+                className="absolute left-0 top-full mt-1 w-48 rounded-xl border shadow-xl py-1 z-30"
+                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                {accountFolders.length === 0 ? (
+                  <div className="px-3 py-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                    无可移动目标文件夹
+                  </div>
+                ) : (
+                  accountFolders.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => {
+                        setMoveOpen(false);
+                        onMove(message, f.id);
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-xs hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer truncate"
+                    >
+                      {f.displayName}
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+
+          <ToolbarBtn
+            icon={Trash2}
+            label={message.folderRole === 'trash' ? '永久删除' : '删除'}
+            danger
+            onClick={() => onDelete(message)}
+          />
+        </div>
+
+        {message.bodyHtml && (
+          <button
+            type="button"
+            onClick={() => setPlainMode((v) => !v)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+            style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+          >
+            <Code size={13} />
+            <span>{plainMode ? 'HTML 视图' : '纯文本视图'}</span>
+          </button>
+        )}
+      </div>
+
+      {/* Email Header Card */}
+      <div className="px-6 py-4 border-b shrink-0 space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div className="flex items-start justify-between gap-4">
+          <h1 className="text-lg font-bold leading-snug break-words">{message.subject || '(无主题)'}</h1>
+          <span
+            className="text-[11px] px-2 py-0.5 rounded-full font-semibold shrink-0"
+            style={{ background: `${message.accountColor}1E`, color: message.accountColor }}
+          >
+            {providerLabel(message.provider)} · {message.accountName}
+          </span>
+        </div>
+
+        <div className="flex items-start gap-3">
+          <div
+            className="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold text-sm shrink-0"
+            style={{ background: message.accountColor || 'var(--accent)' }}
+          >
+            {getInitials(message.fromName, message.fromEmail)}
+          </div>
+          <div className="flex-1 min-w-0 text-xs space-y-1">
+            <div className="flex items-baseline justify-between gap-2 flex-wrap">
+              <div>
+                <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {message.fromName || message.fromEmail}
+                </span>
+                {message.fromName && (
+                  <span className="ml-1.5" style={{ color: 'var(--text-muted)' }}>
+                    &lt;{message.fromEmail}&gt;
+                  </span>
+                )}
+              </div>
+              <span style={{ color: 'var(--text-muted)' }}>{formatFullDate(message.date)}</span>
+            </div>
+
+            <div className="flex flex-wrap gap-x-4 gap-y-0.5" style={{ color: 'var(--text-secondary)' }}>
+              {message.to?.length > 0 && (
+                <span>
+                  <strong className="font-medium" style={{ color: 'var(--text-muted)' }}>
+                    收件人:{' '}
+                  </strong>
+                  {message.to.map(formatAddress).join(', ')}
+                </span>
+              )}
+              {message.cc?.length > 0 && (
+                <span>
+                  <strong className="font-medium" style={{ color: 'var(--text-muted)' }}>
+                    抄送:{' '}
+                  </strong>
+                  {message.cc.map(formatAddress).join(', ')}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Thunderbird-style Remote Content Privacy Banner */}
+        {containsRemoteImages && !allowRemoteImages && !plainMode && (
+          <div
+            className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg text-xs border"
+            style={{
+              background: 'rgba(245, 158, 11, 0.1)',
+              borderColor: 'rgba(245, 158, 11, 0.35)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div className="flex items-center gap-2">
+              <Shield size={15} className="text-amber-500 shrink-0" />
+              <span>为了保护您的隐私，ThunderWeb 已自动阻止此邮件中的远程图片。</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAllowRemoteImages(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-amber-500 text-white shrink-0 cursor-pointer hover:bg-amber-600"
+            >
+              <ImageIcon size={13} />
+              <span>显示远程图片</span>
+            </button>
+          </div>
+        )}
+
+        {/* Attachments Bar */}
+        {downloadableAttachments.length > 0 && (
+          <div className="flex items-center gap-2 flex-wrap pt-1">
+            <span className="inline-flex items-center gap-1 text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+              <Paperclip size={13} />
+              附件 ({downloadableAttachments.length}):
+            </span>
+            {downloadableAttachments.map((att) => (
+              <a
+                key={att.id}
+                href={`/api/attachments/${att.id}`}
+                download={att.filename}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-colors hover:border-blue-500"
+                style={{
+                  background: 'var(--bg-app)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Download size={12} style={{ color: 'var(--accent)' }} />
+                <span className="max-w-[180px] truncate">{att.filename}</span>
+                <span style={{ color: 'var(--text-muted)' }}>({formatBytes(att.sizeBytes)})</span>
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Email Body Container */}
+      <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+        {message.bodyHtml && !plainMode ? (
+          <iframe
+            ref={iframeRef}
+            title="邮件正文"
+            sandbox="allow-popups allow-popups-to-escape-sandbox"
+            srcDoc={sanitizedSrcDoc}
+            className="w-full h-full border-0 px-5 pt-3"
+            style={{ background: 'var(--bg-surface)' }}
+          />
+        ) : (
+          <div className="flex-1 overflow-y-auto px-6 py-4">
+            <pre
+              className="whitespace-pre-wrap font-sans text-sm leading-relaxed"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              {message.bodyText || '（此邮件没有正文内容）'}
+            </pre>
+          </div>
+        )}
+      </div>
+    </main>
+  );
+};
+
+interface ToolbarBtnProps {
+  icon: React.ComponentType<{ size?: number; className?: string }>;
+  label: string;
+  active?: boolean;
+  danger?: boolean;
+  onClick: () => void;
+}
+
+const ToolbarBtn: React.FC<ToolbarBtnProps> = ({ icon: Icon, label, active, danger, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+      danger ? 'hover:bg-red-500/10 hover:text-red-500' : 'hover:bg-black/5 dark:hover:bg-white/5'
+    }`}
+    style={{ color: active ? '#f59e0b' : danger ? undefined : 'var(--text-primary)' }}
+  >
+    <Icon size={14} className={active ? 'fill-amber-400 text-amber-400' : ''} />
+    <span>{label}</span>
+  </button>
+);

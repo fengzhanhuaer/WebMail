@@ -1,0 +1,169 @@
+export type AuthMethod = 'password' | 'oauth2';
+export type SecurityMode = 'tls' | 'starttls';
+
+export interface ProviderPreset {
+  id: string;
+  name: string;
+  color: string;
+  domains: string[];
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: SecurityMode;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: SecurityMode;
+  authMethods: AuthMethod[];
+  defaultAuth: AuthMethod;
+  requiresImapId: boolean;
+  guideTitle: string;
+  guideSteps: string[];
+  helpUrl: string;
+}
+
+export interface Folder {
+  id: string;
+  accountId: string;
+  remoteName: string;
+  displayName: string;
+  role: 'inbox' | 'sent' | 'drafts' | 'trash' | 'junk' | 'archive' | 'all' | 'custom';
+  delimiter: string;
+  totalCount: number;
+  unreadCount: number;
+  sortOrder: number;
+}
+
+export interface Account {
+  id: string;
+  provider: string;
+  displayName: string;
+  email: string;
+  color: string;
+  authMethod: AuthMethod;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: SecurityMode;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: SecurityMode;
+  username: string;
+  requiresImapId: boolean;
+  syncEnabled: boolean;
+  lastSyncAt?: string;
+  lastError: string;
+  createdAt: string;
+  syncing: boolean;
+  folders: Folder[];
+}
+
+export interface UnifiedCounts {
+  inboxUnread: number;
+  inboxTotal: number;
+  starredTotal: number;
+  sentTotal: number;
+  draftsTotal: number;
+  trashTotal: number;
+  junkTotal: number;
+}
+
+export interface Address {
+  name: string;
+  email: string;
+}
+
+export interface Attachment {
+  id: string;
+  messageId: string;
+  filename: string;
+  contentType: string;
+  contentId?: string;
+  isInline: boolean;
+  sizeBytes: number;
+}
+
+export interface MessageSummary {
+  id: string;
+  accountId: string;
+  accountName: string;
+  accountEmail: string;
+  accountColor: string;
+  provider: string;
+  folderId: string;
+  folderName: string;
+  folderRole: string;
+  uid: number;
+  subject: string;
+  fromName: string;
+  fromEmail: string;
+  to: Address[];
+  snippet: string;
+  date: string;
+  sizeBytes: number;
+  isSeen: boolean;
+  isFlagged: boolean;
+  isAnswered: boolean;
+  isDraft: boolean;
+  hasAttachments: boolean;
+}
+
+export interface MessageDetail extends MessageSummary {
+  messageIdHeader: string;
+  inReplyTo: string;
+  referencesHeader: string;
+  cc: Address[];
+  bcc: Address[];
+  replyTo: string;
+  bodyText: string;
+  bodyHtml: string;
+  attachments: Attachment[];
+}
+
+export interface Draft {
+  id: string;
+  accountId: string;
+  to: Address[];
+  cc: Address[];
+  bcc: Address[];
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+  inReplyTo: string;
+  referencesHeader: string;
+  updatedAt: string;
+}
+
+export interface SettingsData {
+  username: string;
+  publicUrl: string;
+  syncIntervalSeconds: number;
+  oauth: {
+    gmail: {
+      clientId: string;
+      hasSecret: boolean;
+      redirectUri: string;
+      configured: boolean;
+    };
+    outlook: {
+      clientId: string;
+      hasSecret: boolean;
+      tenantId: string;
+      redirectUri: string;
+      configured: boolean;
+    };
+  };
+}
+
+export type ActiveSelection =
+  | { kind: 'unified'; view: string; title: string }
+  | { kind: 'folder'; accountId: string; folderId: string; title: string; accountEmail: string };
+
+export interface ComposePrefill {
+  draftId?: string;
+  accountId?: string;
+  to?: string;
+  cc?: string;
+  bcc?: string;
+  subject?: string;
+  bodyHtml?: string;
+  inReplyTo?: string;
+  referencesHeader?: string;
+}
