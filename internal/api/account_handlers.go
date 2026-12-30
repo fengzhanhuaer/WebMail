@@ -296,6 +296,12 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 	if p.SMTPSecurity != "" {
 		existing.SMTPSecurity = p.SMTPSecurity
 	}
+	if strings.TrimSpace(p.Username) != "" {
+		existing.Username = strings.TrimSpace(p.Username)
+	}
+	if strings.TrimSpace(p.AuthMethod) != "" {
+		existing.AuthMethod = strings.TrimSpace(p.AuthMethod)
+	}
 	if p.Password != "" {
 		enc, err := s.Vault.Encrypt(p.Password)
 		if err != nil {
@@ -303,6 +309,7 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		existing.PasswordEnc = enc
+		existing.LastError = ""
 	}
 	if p.RequiresIMAPID != nil {
 		existing.RequiresIMAPID = *p.RequiresIMAPID
@@ -315,8 +322,93 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if p.Password != "" {
+		_ = s.Store.UpdateAccountSyncStatus(existing.ID, nil, "")
+	}
 	s.Syncer.Broadcast(mail.Event{Type: "accounts_changed", AccountID: existing.ID})
 	writeJSON(w, http.StatusOK, map[string]any{"account": existing})
+}
+
+func (s *Server) handleGetAccountStats(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	acc, err := s.Store.GetAccount(id)
+	if err != nil || acc == nil {
+		writeError(w, http.StatusNotFound, "账号不存在")
+		return
+	}
+	storage, summary, err := s.Store.GetAccountStorageAndSummary(acc.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	oauthConfigured := false
+	oauthSupported := acc.Provider == "gmail" || acc.Provider == "outlook"
+	if oauthSupported {
+		cfg := s.OAuth.GetProviderConfig(acc.Provider, s.resolvePublicURL(r))
+		oauthConfigured = cfg.Configured
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"account":         acc,
+		"syncing":         s.Syncer.IsSyncing(acc.ID),
+		"oauthSupported":  oauthSupported,
+		"oauthConfigured": oauthConfigured,
+		"hasRefreshToken": acc.RefreshTokenEnc != "",
+		"storage":         storage,
+		"summary":         summary,
+	})
+}
+
+func (s *Server) handleTestExistingAccount(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	existing, err := s.Store.GetAccount(id)
+	if err != nil || existing == nil {
+		writeError(w, http.StatusNotFound, "账号不存在")
+		return
+	}
+
+	var p accountPayload
+	_ = decodeJSON(r, &p)
+
+	candidate := *existing
+	if strings.TrimSpace(p.IMAPHost) != "" {
+		candidate.IMAPHost = strings.TrimSpace(p.IMAPHost)
+	}
+	if p.IMAPPort > 0 {
+		candidate.IMAPPort = p.IMAPPort
+	}
+	if p.IMAPSecurity != "" {
+		candidate.IMAPSecurity = p.IMAPSecurity
+	}
+	if strings.TrimSpace(p.Username) != "" {
+		candidate.Username = strings.TrimSpace(p.Username)
+	}
+	if strings.TrimSpace(p.AuthMethod) != "" {
+		candidate.AuthMethod = strings.TrimSpace(p.AuthMethod)
+	}
+	if p.RequiresIMAPID != nil {
+		candidate.RequiresIMAPID = *p.RequiresIMAPID
+	}
+	if p.Password != "" {
+		enc, err := s.Vault.Encrypt(p.Password)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		candidate.PasswordEnc = enc
+		candidate.AuthMethod = "password"
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	if err := s.Mail.TestConnection(ctx, &candidate); err != nil {
+		applog.Error("imap", "账号连接测试失败: "+candidate.Email, err.Error())
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	applog.Info("imap", "账号连接测试成功: "+candidate.Email, candidate.IMAPHost)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "IMAP 连接与身份认证验证成功！"})
 }
 
 func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {

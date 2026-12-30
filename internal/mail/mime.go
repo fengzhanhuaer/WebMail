@@ -6,6 +6,7 @@ import (
 	"html"
 	"io"
 	"mime"
+	netmail "net/mail"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -109,7 +110,7 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 
 	h := mr.Header
 	subject, _ := h.Subject()
-	subject = strings.TrimSpace(subject)
+	subject = strings.TrimSpace(db.DecodeRFC2047(subject))
 	if subject == "" {
 		subject = "(无主题)"
 	}
@@ -120,17 +121,17 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 	}
 
 	var fromName, fromEmail string
-	if fromList, err := h.AddressList("From"); err == nil && len(fromList) > 0 {
-		fromName = strings.TrimSpace(fromList[0].Name)
-		fromEmail = strings.TrimSpace(fromList[0].Address)
+	if fromList := parseAddrList(h, "From"); len(fromList) > 0 {
+		fromName = fromList[0].Name
+		fromEmail = fromList[0].Email
 	}
 	toAddrs := parseAddrList(h, "To")
 	ccAddrs := parseAddrList(h, "Cc")
 	bccAddrs := parseAddrList(h, "Bcc")
 
 	var replyTo string
-	if rt, err := h.AddressList("Reply-To"); err == nil && len(rt) > 0 {
-		replyTo = rt[0].Address
+	if rt := parseAddrList(h, "Reply-To"); len(rt) > 0 {
+		replyTo = rt[0].Email
 	}
 
 	messageIDHeader, _ := h.MessageID()
@@ -247,17 +248,65 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 
 func parseAddrList(h mail.Header, key string) []db.Address {
 	addrs, err := h.AddressList(key)
-	if err != nil || len(addrs) == 0 {
+	if err == nil && len(addrs) > 0 {
+		out := make([]db.Address, 0, len(addrs))
+		for _, a := range addrs {
+			out = append(out, db.Address{
+				Name:  cleanDecodedDisplayName(a.Name),
+				Email: strings.TrimSpace(a.Address),
+			})
+		}
+		return out
+	}
+
+	// Fallback for non-RFC-strict headers such as "=?UTF-8?B?...?=<user@domain>" (missing space before '<')
+	// or unquoted parentheses in decoded display names.
+	raw := strings.TrimSpace(h.Get(key))
+	if raw == "" {
 		return []db.Address{}
 	}
-	out := make([]db.Address, 0, len(addrs))
-	for _, a := range addrs {
-		out = append(out, db.Address{
-			Name:  strings.TrimSpace(a.Name),
-			Email: strings.TrimSpace(a.Address),
-		})
+	normalized := strings.ReplaceAll(raw, "?=<", "?= <")
+	if parsed, pErr := netmail.ParseAddressList(normalized); pErr == nil && len(parsed) > 0 {
+		out := make([]db.Address, 0, len(parsed))
+		for _, a := range parsed {
+			out = append(out, db.Address{
+				Name:  cleanDecodedDisplayName(a.Name),
+				Email: strings.TrimSpace(a.Address),
+			})
+		}
+		return out
+	}
+
+	// Last-resort split on comma + angle-bracket extraction so malformed headers never lose addresses
+	parts := strings.Split(normalized, ",")
+	out := make([]db.Address, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if lt := strings.LastIndex(part, "<"); lt >= 0 {
+			if gt := strings.Index(part[lt:], ">"); gt > 1 {
+				email := strings.TrimSpace(part[lt+1 : lt+gt])
+				name := cleanDecodedDisplayName(part[:lt])
+				if strings.Contains(email, "@") {
+					out = append(out, db.Address{Name: name, Email: email})
+					continue
+				}
+			}
+		}
+		if strings.Contains(part, "@") {
+			out = append(out, db.Address{Email: strings.Trim(part, "<>\"' ")})
+		}
 	}
 	return out
+}
+
+func cleanDecodedDisplayName(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.Trim(s, "\"'")
+	s = db.DecodeRFC2047(s)
+	return strings.TrimSpace(strings.Trim(s, "\"'"))
 }
 
 func saveAttachmentFile(attDir, msgID, filename, contentType, cid string, isInline bool, data []byte) (db.Attachment, error) {
@@ -293,14 +342,14 @@ func decodeFilename(dispHeader, contentType string) string {
 	if dispHeader != "" {
 		if _, params, err := mime.ParseMediaType(dispHeader); err == nil {
 			if fn := params["filename"]; fn != "" {
-				return fn
+				return db.DecodeRFC2047(fn)
 			}
 		}
 	}
 	if contentType != "" {
 		if _, params, err := mime.ParseMediaType(contentType); err == nil {
 			if fn := params["name"]; fn != "" {
-				return fn
+				return db.DecodeRFC2047(fn)
 			}
 		}
 	}

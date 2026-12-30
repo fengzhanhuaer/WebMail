@@ -32,6 +32,15 @@ export interface Folder {
   sortOrder: number;
 }
 
+export interface ShardInfo {
+  shardIndex: number;
+  fileName: string;
+  isActive: boolean;
+  sizeBytes: number;
+  messageCount: number;
+  createdAt: string;
+}
+
 export interface Account {
   id: string;
   provider: string;
@@ -46,13 +55,42 @@ export interface Account {
   smtpPort: number;
   smtpSecurity: SecurityMode;
   username: string;
+  tokenExpiry?: string;
   requiresImapId: boolean;
   syncEnabled: boolean;
+  dbDir?: string;
   lastSyncAt?: string;
   lastError: string;
   createdAt: string;
   syncing: boolean;
   folders: Folder[];
+  shards?: ShardInfo[];
+}
+
+export interface AccountStatsResponse {
+  account: Account;
+  syncing: boolean;
+  oauthSupported: boolean;
+  oauthConfigured: boolean;
+  hasRefreshToken: boolean;
+  storage: {
+    dbDir: string;
+    metaDbBytes: number;
+    mailDbBytes: number;
+    maxShardBytes: number;
+    attachmentsCount: number;
+    attachmentsBytes: number;
+    remoteImagesCount: number;
+    remoteImagesBytes: number;
+    totalBytes: number;
+    shards: ShardInfo[];
+  };
+  summary: {
+    folderCount: number;
+    totalMessages: number;
+    unreadMessages: number;
+    historySynced: boolean;
+  };
 }
 
 export interface UnifiedCounts {
@@ -176,4 +214,35 @@ export interface LogEntry {
   category: string;
   message: string;
   detail?: string;
+}
+
+export type RemoteImageRuleKind = 'domain' | 'sender';
+
+export interface RemoteImageRule {
+  domain: string;
+  kind: RemoteImageRuleKind;
+  createdAt: string;
+}
+
+export interface RemoteImageCacheStats {
+  count: number;
+  totalBytes: number;
+}
+
+export interface RemoteImageWhitelistResponse {
+  rules: RemoteImageRule[];
+  cache: RemoteImageCacheStats;
+}
+
+export interface Contact {
+  id: string;
+  name: string;
+  email: string;
+  notes: string;
+  groupName: string;
+  source: 'manual' | 'collected';
+  sendCount: number;
+  lastContactedAt?: string;
+  createdAt: string;
+  updatedAt: string;
 }

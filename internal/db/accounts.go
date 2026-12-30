@@ -80,7 +80,7 @@ func (s *Store) UpdateAccount(a *Account) error {
 
 func (s *Store) UpdateAccountTokens(id, accessEnc, refreshEnc string, expiry time.Time) error {
 	_, err := s.MasterDB.Exec(`
-		UPDATE accounts SET access_token_enc = ?, refresh_token_enc = ?, token_expiry = ?, last_error = ''
+		UPDATE accounts SET auth_method = 'oauth2', access_token_enc = ?, refresh_token_enc = ?, token_expiry = ?, last_error = ''
 		WHERE id = ?`,
 		accessEnc, refreshEnc, expiry.UTC(), id,
 	)

@@ -24,9 +24,10 @@ const syncFetchChunkSize = 50
 
 // ClientService wraps IMAP & SMTP operations using the shared store, vault, and OAuth manager.
 type ClientService struct {
-	Store *db.Store
-	Vault *crypto.Vault
-	OAuth *oauth.Manager
+	Store        *db.Store
+	Vault        *crypto.Vault
+	OAuth        *oauth.Manager
+	RemoteImages *RemoteImageService
 }
 
 // ConnectIMAP establishes an authenticated IMAP connection for an account.
@@ -408,6 +409,10 @@ func (s *ClientService) fetchUIDChunk(
 			fetchedCount++
 			if uint32(buf.UID) > maxUID {
 				maxUID = uint32(buf.UID)
+			}
+			// Auto-download remote images locally into account's directory if image host or sender domain is whitelisted
+			if s.RemoteImages != nil && detail.BodyHTML != "" {
+				s.RemoteImages.EnqueueAutoDownloadForMessage(acc.ID, detail.BodyHTML, detail.FromEmail)
 			}
 		}
 	}

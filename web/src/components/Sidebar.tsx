@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   Archive,
+  BookUser,
   ChevronDown,
   ChevronRight,
   FileText,
@@ -17,6 +18,7 @@ import {
   Send,
   Settings,
   ShieldAlert,
+  SlidersHorizontal,
   Star,
   Sun,
   Trash2,
@@ -34,8 +36,10 @@ interface SidebarProps {
   onCompose: () => void;
   onSyncAll: () => void;
   onSyncAccount: (accountId: string) => void;
+  onManageAccount: (account: Account) => void;
   onDeleteAccount: (account: Account) => void;
   onOpenAddAccount: () => void;
+  onOpenContacts: () => void;
   onOpenSettings: () => void;
   onOpenLogs: () => void;
   onToggleTheme: () => void;
@@ -88,8 +92,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCompose,
   onSyncAll,
   onSyncAccount,
+  onManageAccount,
   onDeleteAccount,
   onOpenAddAccount,
+  onOpenContacts,
   onOpenSettings,
   onOpenLogs,
   onToggleTheme,
@@ -248,15 +254,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </div>
                       </button>
                       {acc.lastError && (
-                        <span title={`同步异常: ${acc.lastError}`} className="text-red-500 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onManageAccount(acc)}
+                          title={`同步异常: ${acc.lastError}（点击查看详情与重新授权）`}
+                          className="text-red-500 shrink-0 cursor-pointer"
+                        >
                           <AlertCircle size={13} />
-                        </span>
+                        </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => onManageAccount(acc)}
+                        title="账号设置、授权与存储容量"
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer transition-opacity"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <SlidersHorizontal size={12} />
+                      </button>
                       <button
                         type="button"
                         onClick={() => onSyncAccount(acc.id)}
                         title="同步此账号"
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer transition-opacity"
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer transition-opacity"
                         style={{ color: 'var(--text-secondary)' }}
                       >
                         <RefreshCw size={12} className={acc.syncing ? 'animate-spin opacity-100 text-blue-500' : ''} />
@@ -265,7 +285,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         type="button"
                         onClick={() => onDeleteAccount(acc)}
                         title="移除此账号"
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-red-500/15 text-red-500 cursor-pointer transition-opacity"
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-red-500/15 text-red-500 cursor-pointer transition-opacity"
                       >
                         <Trash2 size={12} />
                       </button>
@@ -340,6 +360,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span>添加账号</span>
         </button>
         <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={onOpenContacts}
+            title="通讯录"
+            className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            <BookUser size={15} />
+          </button>
           <button
             type="button"
             onClick={onToggleTheme}

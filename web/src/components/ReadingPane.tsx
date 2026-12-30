@@ -1,28 +1,39 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
   Code,
   Download,
   FolderInput,
   Forward,
+  Globe,
   Image as ImageIcon,
+  Loader2,
   Mail,
   MailOpen,
   Paperclip,
   Plus,
   Reply,
   ReplyAll,
+  Settings,
   Shield,
   ShieldAlert,
   ShieldCheck,
   Star,
   Trash2,
+  UserCheck,
+  UserPlus,
 } from 'lucide-react';
-import type { Account, MessageDetail } from '../types/mail';
+import type { Account, Contact, MessageDetail, RemoteImageRule, RemoteImageRuleKind } from '../types/mail';
+import { api } from '../lib/api';
 import { formatAddress, formatBytes, formatFullDate, getInitials, providerLabel } from '../lib/format';
 import {
   buildEmailIframeSrcDoc,
-  hasRemoteImages,
+  domainMatchesRule,
+  extractRemoteImageInfo,
+  extractSenderDomain,
+  extractUrlHost,
   hasVisibleHTMLContent,
+  isRemoteImageUrlAllowed,
   sanitizeEmailHTML,
 } from '../lib/sanitize';
 
@@ -31,6 +42,11 @@ interface ReadingPaneProps {
   loading: boolean;
   accounts: Account[];
   darkMode: boolean;
+  contacts: Contact[];
+  remoteImageRules: RemoteImageRule[];
+  onAddRemoteImageWhitelist: (domains: string[], kind: RemoteImageRuleKind) => Promise<void>;
+  onOpenRemoteImageSettings: () => void;
+  onSaveSenderContact: (name: string, email: string) => Promise<void>;
   onReply: (msg: MessageDetail, replyAll: boolean) => void;
   onForward: (msg: MessageDetail) => void;
   onToggleSeen: (msg: MessageDetail) => void;
@@ -46,6 +62,11 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   loading,
   accounts,
   darkMode,
+  contacts,
+  remoteImageRules,
+  onAddRemoteImageWhitelist,
+  onOpenRemoteImageSettings,
+  onSaveSenderContact,
   onReply,
   onForward,
   onToggleSeen,
@@ -55,7 +76,11 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   onDelete,
   onOpenAddAccount,
 }) => {
-  const [allowRemoteImages, setAllowRemoteImages] = useState(false);
+  const [allowOnceForMessageId, setAllowOnceForMessageId] = useState<string>('');
+  const [resolvedRemoteMap, setResolvedRemoteMap] = useState<Record<string, string>>({});
+  const [cachingRemote, setCachingRemote] = useState(false);
+  const [remoteMenuOpen, setRemoteMenuOpen] = useState(false);
+  const [savingWhitelist, setSavingWhitelist] = useState(false);
   const [plainMode, setPlainMode] = useState(false);
   const [htmlRenderState, setHtmlRenderState] = useState<{
     messageId: string;
@@ -63,17 +88,125 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     fallbackToPlain: boolean;
   }>({ messageId: '', srcDoc: '', fallbackToPlain: false });
   const [moveOpen, setMoveOpen] = useState(false);
-  const iframeRef = useRef<HTMLIFrameElement>(null);
 
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const remoteMenuRef = useRef<HTMLDivElement>(null);
+  const attemptedUrlsRef = useRef<Set<string>>(new Set());
+
+  const allowOnce = Boolean(message?.id && allowOnceForMessageId === message.id);
+
+  // Reset per-message view state when switching emails
   useEffect(() => {
-    setAllowRemoteImages(false);
     setPlainMode(false);
     setMoveOpen(false);
+    setRemoteMenuOpen(false);
+    setResolvedRemoteMap({});
+    setCachingRemote(false);
+    attemptedUrlsRef.current = new Set();
   }, [message?.id]);
 
-  const containsRemoteImages = useMemo(() => {
-    return message?.bodyHtml ? hasRemoteImages(message.bodyHtml) : false;
+  // Close remote options dropdown on outside click or Escape
+  useEffect(() => {
+    if (!remoteMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (remoteMenuRef.current && !remoteMenuRef.current.contains(e.target as Node)) {
+        setRemoteMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRemoteMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [remoteMenuOpen]);
+
+  const remoteInfo = useMemo(() => {
+    return message?.bodyHtml ? extractRemoteImageInfo(message.bodyHtml) : { urls: [], domains: [] };
   }, [message?.bodyHtml]);
+
+  const senderDomain = useMemo(() => {
+    return extractSenderDomain(message?.fromEmail || '');
+  }, [message?.fromEmail]);
+
+  const senderDomainWhitelisted = useMemo(() => {
+    if (!senderDomain) return false;
+    return remoteImageRules.some((r) => r.kind === 'sender' && domainMatchesRule(senderDomain, r.domain));
+  }, [senderDomain, remoteImageRules]);
+
+  const { allowedRemoteUrls, blockedRemoteDomains } = useMemo(() => {
+    if (!message || remoteInfo.urls.length === 0) {
+      return { allowedRemoteUrls: [] as string[], blockedRemoteDomains: [] as string[] };
+    }
+    const allowed: string[] = [];
+    const blockedHostSet = new Set<string>();
+    for (const u of remoteInfo.urls) {
+      if (allowOnce || isRemoteImageUrlAllowed(u, message.fromEmail, remoteImageRules)) {
+        allowed.push(u);
+      } else {
+        const host = extractUrlHost(u);
+        if (host) blockedHostSet.add(host);
+      }
+    }
+    return {
+      allowedRemoteUrls: allowed,
+      blockedRemoteDomains: Array.from(blockedHostSet),
+    };
+  }, [message, remoteInfo.urls, allowOnce, remoteImageRules]);
+
+  // Automatically download & cache allowed/whitelisted remote images to local WebMail storage
+  useEffect(() => {
+    if (!message || plainMode || allowedRemoteUrls.length === 0) return;
+
+    const missing = allowedRemoteUrls.filter(
+      (u) => !resolvedRemoteMap[u] && !attemptedUrlsRef.current.has(u)
+    );
+    if (missing.length === 0) return;
+
+    missing.forEach((u) => attemptedUrlsRef.current.add(u));
+    let cancelled = false;
+    setCachingRemote(true);
+
+    api
+      .cacheRemoteImages({
+        accountId: message.accountId,
+        urls: missing,
+        senderEmail: message.fromEmail,
+        allowOnce,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const origin = window.location.origin;
+        const mapped: Record<string, string> = {};
+        for (const [origUrl, relPath] of Object.entries(res.resolved || {})) {
+          try {
+            mapped[origUrl] = new URL(relPath, origin).toString();
+          } catch {
+            mapped[origUrl] = relPath;
+          }
+        }
+        if (Object.keys(mapped).length > 0) {
+          setResolvedRemoteMap((prev) => ({ ...prev, ...mapped }));
+        }
+      })
+      .catch(() => {
+        // Leave failed URLs blocked safely without leaking browser IP
+      })
+      .finally(() => {
+        if (!cancelled) setCachingRemote(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [message?.id, message?.fromEmail, plainMode, allowedRemoteUrls, allowOnce, resolvedRemoteMap]);
+
+  const resolvedSignature = useMemo(() => {
+    return Object.keys(resolvedRemoteMap).sort().join('|');
+  }, [resolvedRemoteMap]);
 
   useEffect(() => {
     let active = true;
@@ -82,7 +215,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
       setHtmlRenderState({ messageId: msgId, srcDoc: '', fallbackToPlain: false });
       return;
     }
-    sanitizeEmailHTML(message.bodyHtml, allowRemoteImages)
+    sanitizeEmailHTML(message.bodyHtml, { resolvedMap: resolvedRemoteMap })
       .then((clean) => {
         if (!active) return;
         if (!hasVisibleHTMLContent(clean)) {
@@ -102,13 +235,30 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     return () => {
       active = false;
     };
-  }, [message?.id, message?.bodyHtml, allowRemoteImages, plainMode, darkMode]);
+  }, [message?.id, message?.bodyHtml, resolvedSignature, plainMode, darkMode]);
+
+  const handleWhitelistAction = async (domains: string[], kind: RemoteImageRuleKind) => {
+    if (domains.length === 0) return;
+    setSavingWhitelist(true);
+    setRemoteMenuOpen(false);
+    try {
+      await onAddRemoteImageWhitelist(domains, kind);
+    } finally {
+      setSavingWhitelist(false);
+    }
+  };
 
   const accountFolders = useMemo(() => {
     if (!message) return [];
     const acc = accounts.find((a) => a.id === message.accountId);
     return (acc?.folders || []).filter((f) => f.id !== message.folderId && f.role !== 'all');
   }, [accounts, message]);
+
+  const senderInContacts = useMemo(() => {
+    const email = (message?.fromEmail || '').trim().toLowerCase();
+    if (!email) return false;
+    return contacts.some((c) => c.email.toLowerCase() === email);
+  }, [message?.fromEmail, contacts]);
 
   const downloadableAttachments = useMemo(() => {
     if (!message?.attachments) return [];
@@ -262,14 +412,40 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
           </div>
           <div className="flex-1 min-w-0 text-xs space-y-1">
             <div className="flex items-baseline justify-between gap-2 flex-wrap">
-              <div>
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
                   {message.fromName || message.fromEmail}
                 </span>
                 {message.fromName && (
-                  <span className="ml-1.5" style={{ color: 'var(--text-muted)' }}>
+                  <span style={{ color: 'var(--text-muted)' }}>
                     &lt;{message.fromEmail}&gt;
                   </span>
+                )}
+                {message.fromEmail && (
+                  senderInContacts ? (
+                    <span
+                      title="已在通讯录中"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10.5px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                    >
+                      <UserCheck size={11} />
+                      <span>已存通讯录</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onSaveSenderContact(message.fromName || '', message.fromEmail)}
+                      title="将发件人保存到通讯录"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10.5px] border cursor-pointer hover:border-blue-500 transition-colors"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--accent)',
+                        background: 'var(--bg-app)',
+                      }}
+                    >
+                      <UserPlus size={11} />
+                      <span>加入通讯录</span>
+                    </button>
+                  )
                 )}
               </div>
               <span style={{ color: 'var(--text-muted)' }}>{formatFullDate(message.date)}</span>
@@ -321,28 +497,156 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
           </div>
         )}
 
-        {/* Thunderbird-style Remote Content Privacy Banner */}
-        {containsRemoteImages && !allowRemoteImages && !plainMode && (
+        {/* Thunderbird-style Remote Content Privacy & Whitelist Banner */}
+        {blockedRemoteDomains.length > 0 && !plainMode && (
           <div
-            className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg text-xs border"
+            className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg text-xs border flex-wrap"
             style={{
               background: 'rgba(245, 158, 11, 0.1)',
               borderColor: 'rgba(245, 158, 11, 0.35)',
               color: 'var(--text-primary)',
             }}
           >
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               <Shield size={15} className="text-amber-500 shrink-0" />
-              <span>为了保护您的隐私，WebMail 已自动阻止此邮件中的远程图片。</span>
+              <span className="leading-relaxed">
+                为了保护您的隐私，WebMail 已阻止来自{' '}
+                <code className="font-mono font-semibold">{blockedRemoteDomains[0]}</code>
+                {blockedRemoteDomains.length > 1 ? ` 等 ${blockedRemoteDomains.length} 个域名` : ''} 的远程图片。
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setAllowRemoteImages(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-amber-500 text-white shrink-0 cursor-pointer hover:bg-amber-600"
-            >
-              <ImageIcon size={13} />
-              <span>显示远程图片</span>
-            </button>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={savingWhitelist || cachingRemote}
+                onClick={() => setAllowOnceForMessageId(message.id)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-60"
+                style={{
+                  background: 'var(--bg-surface)',
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <ImageIcon size={13} />
+                <span>仅本次显示</span>
+              </button>
+
+              <div className="relative" ref={remoteMenuRef}>
+                <button
+                  type="button"
+                  disabled={savingWhitelist}
+                  aria-haspopup="menu"
+                  aria-expanded={remoteMenuOpen}
+                  onClick={() => setRemoteMenuOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-amber-500 text-white cursor-pointer hover:bg-amber-600 disabled:opacity-60"
+                >
+                  {savingWhitelist ? <Loader2 size={13} className="animate-spin" /> : <Globe size={13} />}
+                  <span>白名单选项</span>
+                  <ChevronDown size={13} />
+                </button>
+
+                {remoteMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 top-full mt-1.5 w-80 max-w-[90vw] rounded-xl border shadow-xl py-1.5 z-40"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div
+                      className="px-3 py-1 text-[11px] font-medium"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      设为域名白名单（后续自动下载缓存至本地）
+                    </div>
+
+                    {blockedRemoteDomains.length > 1 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleWhitelistAction(blockedRemoteDomains, 'domain')}
+                        className="w-full text-left px-3 py-2 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer flex items-center gap-2"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        <ShieldCheck size={14} className="shrink-0" />
+                        <span>信任本邮件全部 {blockedRemoteDomains.length} 个图片域名</span>
+                      </button>
+                    )}
+
+                    <div className="max-h-48 overflow-y-auto">
+                      {blockedRemoteDomains.map((dom) => (
+                        <button
+                          key={dom}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => handleWhitelistAction([dom], 'domain')}
+                          className="w-full text-left px-3 py-1.5 text-xs hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer flex items-center gap-2"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          <Globe size={13} className="shrink-0 text-amber-500" />
+                          <span className="truncate">
+                            允许图片域名 <code className="font-mono font-semibold">{dom}</code>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {senderDomain && !senderDomainWhitelisted && (
+                      <>
+                        <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                        <div
+                          className="px-3 py-1 text-[11px] font-medium"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          按发件人域名信任
+                        </div>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => handleWhitelistAction([senderDomain], 'sender')}
+                          className="w-full text-left px-3 py-1.5 text-xs hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer flex items-center gap-2"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          <Mail size={13} className="shrink-0 text-emerald-500" />
+                          <span className="truncate">
+                            允许发件人域名 <code className="font-mono font-semibold">@{senderDomain}</code>
+                          </span>
+                        </button>
+                      </>
+                    )}
+
+                    <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setRemoteMenuOpen(false);
+                        onOpenRemoteImageSettings();
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-xs hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer flex items-center gap-2"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <Settings size={13} className="shrink-0" />
+                      <span>管理白名单与本地图片缓存…</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Subtle status strip while downloading whitelisted remote images locally */}
+        {cachingRemote && !plainMode && (
+          <div
+            className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs border"
+            style={{
+              background: 'var(--accent-soft)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--accent)',
+            }}
+          >
+            <Loader2 size={13} className="animate-spin shrink-0" />
+            <span>正在自动下载远程图片并保存至本地缓存…</span>
           </div>
         )}
 
@@ -381,7 +685,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
         !(htmlRenderState.messageId === message.id && htmlRenderState.fallbackToPlain) ? (
           htmlRenderState.messageId === message.id && htmlRenderState.srcDoc ? (
             <iframe
-              key={`${message.id}-${allowRemoteImages ? 'img' : 'noimg'}-${darkMode ? 'dark' : 'light'}`}
+              key={`${message.id}-${resolvedSignature}-${darkMode ? 'dark' : 'light'}`}
               ref={iframeRef}
               title="邮件正文"
               sandbox="allow-popups allow-popups-to-escape-sandbox"

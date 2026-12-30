@@ -48,10 +48,14 @@ func main() {
 
 	vault := crypto.NewVault(cfg.MasterKey)
 	oauthMgr := oauth.NewManager(cfg, store, vault)
+	remoteImgSvc := mail.NewRemoteImageService(store)
+	defer remoteImgSvc.Stop()
+
 	mailSvc := &mail.ClientService{
-		Store: store,
-		Vault: vault,
-		OAuth: oauthMgr,
+		Store:        store,
+		Vault:        vault,
+		OAuth:        oauthMgr,
+		RemoteImages: remoteImgSvc,
 	}
 	syncer := mail.NewSyncer(mailSvc, time.Duration(cfg.SyncIntervalSeconds)*time.Second)
 	syncer.Start()
@@ -70,19 +74,21 @@ func main() {
 		if httpServer != nil {
 			_ = httpServer.Shutdown(ctx)
 		}
+		remoteImgSvc.Stop()
 		syncer.Stop()
 		_ = store.Close()
 	})
 
 	srv := &api.Server{
-		Cfg:     cfg,
-		Store:   store,
-		Vault:   vault,
-		OAuth:   oauthMgr,
-		Mail:    mailSvc,
-		Syncer:  syncer,
-		Updater: upd,
-		WebFS:   webFS,
+		Cfg:          cfg,
+		Store:        store,
+		Vault:        vault,
+		OAuth:        oauthMgr,
+		Mail:         mailSvc,
+		Syncer:       syncer,
+		RemoteImages: remoteImgSvc,
+		Updater:      upd,
+		WebFS:        webFS,
 	}
 	if err := srv.InitAuth(); err != nil {
 		log.Fatalf("init auth credentials: %v", err)

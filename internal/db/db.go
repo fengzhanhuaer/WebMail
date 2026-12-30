@@ -158,6 +158,29 @@ CREATE TABLE IF NOT EXISTS accounts (
 	last_error TEXT NOT NULL DEFAULT '',
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS remote_image_whitelist (
+	domain TEXT NOT NULL,
+	kind TEXT NOT NULL DEFAULT 'domain',
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (domain, kind)
+);
+
+CREATE TABLE IF NOT EXISTS contacts (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL DEFAULT '',
+	email TEXT NOT NULL UNIQUE,
+	notes TEXT NOT NULL DEFAULT '',
+	group_name TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT 'manual',
+	send_count INTEGER NOT NULL DEFAULT 0,
+	last_contacted_at DATETIME,
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_contacts_email ON contacts(email);
+CREATE INDEX IF NOT EXISTS idx_contacts_name ON contacts(name);
 `
 	_, err := s.MasterDB.Exec(schema)
 	return err
@@ -210,6 +233,18 @@ CREATE TABLE IF NOT EXISTS drafts (
 	references_header TEXT NOT NULL DEFAULT '',
 	updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS remote_image_cache (
+	url_hash TEXT PRIMARY KEY,
+	url TEXT NOT NULL,
+	domain TEXT NOT NULL,
+	content_type TEXT NOT NULL DEFAULT '',
+	size_bytes INTEGER NOT NULL DEFAULT 0,
+	storage_path TEXT NOT NULL,
+	fetched_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_remote_image_cache_domain ON remote_image_cache(domain);
 `
 	if _, err := mdb.Exec(schema); err != nil {
 		return err
@@ -392,6 +427,19 @@ func (s *Store) AccountAttachmentsDir(accountID string) (string, error) {
 		return "", err
 	}
 	return attDir, nil
+}
+
+// AccountRemoteImagesDir returns the portable remote_images cache directory inside an account's isolated directory.
+func (s *Store) AccountRemoteImagesDir(accountID string) (string, error) {
+	base, err := s.AccountDirPath(accountID)
+	if err != nil {
+		return "", err
+	}
+	imgDir := filepath.Join(base, "remote_images")
+	if err := os.MkdirAll(imgDir, 0o700); err != nil {
+		return "", err
+	}
+	return imgDir, nil
 }
 
 // CloseAccountDB closes and evicts an account's meta & shard SQLite handles.

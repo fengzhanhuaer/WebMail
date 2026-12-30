@@ -5,6 +5,8 @@
 // Resilio) frequently wrap bodies in <center>, <font>, or legacy tags whose text
 // content gets completely deleted by the default Sanitizer API allowlist.
 
+import type { RemoteImageRule } from '../types/mail';
+
 let domPurifyPromise: Promise<{ sanitize: (dirty: string, cfg?: Record<string, unknown>) => string }> | null = null;
 
 function loadDOMPurify() {
@@ -23,11 +25,124 @@ function loadDOMPurify() {
 
 const REMOTE_IMG_PATTERN = /<img\b[^>]*\bsrc\s*=\s*["']?https?:\/\//i;
 const REMOTE_CSS_URL_PATTERN = /url\(\s*["']?https?:\/\//i;
+const REMOTE_CSS_URL_GLOBAL = /url\(\s*(?:"(https?:\/\/[^"]+)"|'(https?:\/\/[^']+)'|(https?:\/\/[^)\s"']+))\s*\)/gi;
 const CSS_IMPORT_PATTERN = /@import\s+[^;]+;?/gi;
 
 export function hasRemoteImages(html: string): boolean {
   if (!html) return false;
   return REMOTE_IMG_PATTERN.test(html) || REMOTE_CSS_URL_PATTERN.test(html);
+}
+
+export function normalizeDomain(raw: string): string {
+  let s = (raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s.includes('://')) {
+    try {
+      s = new URL(s).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  } else if (s.includes('@')) {
+    s = s.slice(s.indexOf('@') + 1);
+  }
+  s = s.split(/[/?#:]/)[0] || '';
+  if (s.startsWith('*.')) s = s.slice(2);
+  s = s.replace(/^\.+|\.+$/g, '');
+  return s;
+}
+
+export function extractUrlHost(rawUrl: string): string {
+  try {
+    const u = new URL((rawUrl || '').trim());
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return normalizeDomain(u.hostname);
+  } catch {
+    return '';
+  }
+}
+
+export function extractSenderDomain(email: string): string {
+  if (!email || !email.includes('@')) return '';
+  return normalizeDomain(email);
+}
+
+export function domainMatchesRule(host: string, ruleDomain: string): boolean {
+  const h = normalizeDomain(host);
+  const r = normalizeDomain(ruleDomain);
+  if (!h || !r) return false;
+  return h === r || h.endsWith(`.${r}`);
+}
+
+export function isRemoteImageUrlAllowed(
+  rawUrl: string,
+  senderEmail: string,
+  rules: RemoteImageRule[]
+): boolean {
+  if (!rules.length) return false;
+  const host = extractUrlHost(rawUrl);
+  const senderDomain = extractSenderDomain(senderEmail);
+  for (const rule of rules) {
+    if (rule.kind === 'sender') {
+      if (senderDomain && domainMatchesRule(senderDomain, rule.domain)) return true;
+    } else if (host && domainMatchesRule(host, rule.domain)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface RemoteImageInfo {
+  urls: string[];
+  domains: string[];
+}
+
+/**
+ * Extracts all deduplicated http(s) remote image URLs and their hostnames from an email's HTML
+ * using an inert DOMParser document (never triggers network fetches).
+ */
+export function extractRemoteImageInfo(rawHtml: string): RemoteImageInfo {
+  if (!rawHtml || !hasRemoteImages(rawHtml)) {
+    return { urls: [], domains: [] };
+  }
+  const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+  const urlSet = new Set<string>();
+  const domainSet = new Set<string>();
+
+  const record = (raw: string) => {
+    const trimmed = (raw || '').trim();
+    const host = extractUrlHost(trimmed);
+    if (!host) return;
+    urlSet.add(trimmed);
+    domainSet.add(host);
+  };
+
+  doc.querySelectorAll('img[src]').forEach((img) => {
+    const src = (img.getAttribute('src') || '').trim();
+    if (/^https?:\/\//i.test(src)) {
+      record(src);
+    }
+  });
+
+  const scanCss = (css: string) => {
+    REMOTE_CSS_URL_GLOBAL.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = REMOTE_CSS_URL_GLOBAL.exec(css)) !== null) {
+      const candidate = m[1] || m[2] || m[3] || '';
+      if (candidate) record(candidate);
+    }
+  };
+
+  doc.querySelectorAll('style').forEach((styleEl) => {
+    scanCss(styleEl.textContent || '');
+  });
+  doc.querySelectorAll('[style]').forEach((el) => {
+    scanCss(el.getAttribute('style') || '');
+  });
+
+  return {
+    urls: Array.from(urlSet),
+    domains: Array.from(domainSet),
+  };
 }
 
 /**
@@ -47,13 +162,49 @@ export function hasVisibleHTMLContent(html: string): boolean {
   return clone.querySelector('img, svg, hr, table, video, audio') !== null;
 }
 
+export interface SanitizeRemoteOptions {
+  /**
+   * Map from original remote http(s) URL -> locally cached WebMail URL
+   * (e.g. "https://mail.example.com/api/remote-images/file/<hash>?t=<token>").
+   * Any remote URL present here is rewritten to load from local storage;
+   * any remote URL absent from this map remains blocked unless allowDirectFallback is set.
+   */
+  resolvedMap?: Record<string, string>;
+  /** Optional legacy boolean fallback to allow direct remote loading when not cached. */
+  allowDirectFallback?: boolean;
+}
+
+function rewriteOrBlockCssUrls(
+  css: string,
+  resolvedMap: Record<string, string>,
+  allowDirectFallback: boolean
+): string {
+  return css.replace(REMOTE_CSS_URL_GLOBAL, (full, g1, g2, g3) => {
+    const raw = (g1 || g2 || g3 || '').trim();
+    const localUrl = resolvedMap[raw];
+    if (localUrl) {
+      return `url("${localUrl.replace(/"/g, '%22')}")`;
+    }
+    return allowDirectFallback ? full : 'none';
+  });
+}
+
 /**
  * Sanitizes untrusted email HTML for safe rendering inside a sandboxed iframe.
  * Preserves legacy email formatting (<center>, <font>, inline styles, <style>)
- * while stripping executable content and optionally blocking external http(s) images.
+ * while stripping executable content and rewriting allowed remote images to
+ * locally cached WebMail URLs (blocking un-whitelisted remote images).
  */
-export async function sanitizeEmailHTML(rawHtml: string, allowRemoteImages: boolean): Promise<string> {
+export async function sanitizeEmailHTML(
+  rawHtml: string,
+  options: boolean | SanitizeRemoteOptions = false
+): Promise<string> {
   if (!rawHtml || !rawHtml.trim()) return '';
+
+  const opts: SanitizeRemoteOptions =
+    typeof options === 'boolean' ? { allowDirectFallback: options } : options || {};
+  const resolvedMap = opts.resolvedMap || {};
+  const allowDirectFallback = Boolean(opts.allowDirectFallback);
 
   const DOMPurify = await loadDOMPurify();
   const cleaned = DOMPurify.sanitize(rawHtml, {
@@ -67,7 +218,7 @@ export async function sanitizeEmailHTML(rawHtml: string, allowRemoteImages: bool
     ALLOW_DATA_ATTR: false,
   });
 
-  // Parse sanitized fragment in an inert DOM to enforce link targets and optional remote-image blocking
+  // Parse sanitized fragment in an inert DOM to enforce link targets and remote-image policy
   const template = document.createElement('template');
   template.innerHTML = cleaned;
 
@@ -78,28 +229,32 @@ export async function sanitizeEmailHTML(rawHtml: string, allowRemoteImages: bool
 
   template.content.querySelectorAll('style').forEach((styleEl) => {
     let css = (styleEl.textContent || '').replace(CSS_IMPORT_PATTERN, '');
-    if (!allowRemoteImages && REMOTE_CSS_URL_PATTERN.test(css)) {
-      css = css.replace(/url\(\s*["']?https?:\/\/[^)]+\)/gi, 'none');
+    if (REMOTE_CSS_URL_PATTERN.test(css)) {
+      css = rewriteOrBlockCssUrls(css, resolvedMap, allowDirectFallback);
     }
     styleEl.textContent = css;
   });
 
-  if (!allowRemoteImages) {
-    template.content.querySelectorAll('img').forEach((img) => {
-      const src = (img.getAttribute('src') || '').trim();
-      if (/^https?:\/\//i.test(src)) {
+  template.content.querySelectorAll('img').forEach((img) => {
+    const src = (img.getAttribute('src') || '').trim();
+    if (/^https?:\/\//i.test(src)) {
+      const localUrl = resolvedMap[src];
+      if (localUrl) {
+        img.setAttribute('src', localUrl);
+      } else if (!allowDirectFallback) {
         img.removeAttribute('src');
         img.setAttribute('alt', img.getAttribute('alt') || '[远程图片已拦截]');
         img.setAttribute('data-blocked-img', '1');
       }
-    });
-    template.content.querySelectorAll('[style]').forEach((el) => {
-      const style = el.getAttribute('style') || '';
-      if (REMOTE_CSS_URL_PATTERN.test(style)) {
-        el.setAttribute('style', style.replace(/url\(\s*["']?https?:\/\/[^)]+\)/gi, 'none'));
-      }
-    });
-  }
+    }
+  });
+
+  template.content.querySelectorAll('[style]').forEach((el) => {
+    const style = el.getAttribute('style') || '';
+    if (REMOTE_CSS_URL_PATTERN.test(style)) {
+      el.setAttribute('style', rewriteOrBlockCssUrls(style, resolvedMap, allowDirectFallback));
+    }
+  });
 
   return template.innerHTML;
 }

@@ -20,14 +20,15 @@ const sessionCookieName = "tw_session"
 
 // Server wires HTTP routes, auth middleware, mail services, and embedded SPA assets.
 type Server struct {
-	Cfg    *config.Config
-	Store  *db.Store
-	Vault  *crypto.Vault
-	OAuth   *oauth.Manager
-	Mail    *mail.ClientService
-	Syncer  *mail.Syncer
-	Updater *updater.Manager
-	WebFS   fs.FS
+	Cfg          *config.Config
+	Store        *db.Store
+	Vault        *crypto.Vault
+	OAuth        *oauth.Manager
+	Mail         *mail.ClientService
+	Syncer       *mail.Syncer
+	RemoteImages *mail.RemoteImageService
+	Updater      *updater.Manager
+	WebFS        fs.FS
 }
 
 func (s *Server) Handler() http.Handler {
@@ -49,6 +50,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/accounts", s.requireAuth(s.handleListAccounts))
 	mux.HandleFunc("POST /api/accounts/test", s.requireAuth(s.handleTestAccount))
 	mux.HandleFunc("POST /api/accounts", s.requireAuth(s.handleCreateAccount))
+	mux.HandleFunc("GET /api/accounts/{id}/stats", s.requireAuth(s.handleGetAccountStats))
+	mux.HandleFunc("POST /api/accounts/{id}/test", s.requireAuth(s.handleTestExistingAccount))
 	mux.HandleFunc("PUT /api/accounts/{id}", s.requireAuth(s.handleUpdateAccount))
 	mux.HandleFunc("DELETE /api/accounts/{id}", s.requireAuth(s.handleDeleteAccount))
 	mux.HandleFunc("POST /api/accounts/{id}/sync", s.requireAuth(s.handleSyncAccount))
@@ -66,6 +69,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/messages/send", s.requireAuth(s.handleSendMessage))
 
 	mux.HandleFunc("GET /api/attachments/{id}", s.requireAuth(s.handleGetAttachment))
+
+	mux.HandleFunc("GET /api/remote-images/whitelist", s.requireAuth(s.handleGetRemoteImageWhitelist))
+	mux.HandleFunc("POST /api/remote-images/whitelist", s.requireAuth(s.handleAddRemoteImageWhitelist))
+	mux.HandleFunc("DELETE /api/remote-images/whitelist", s.requireAuth(s.handleRemoveRemoteImageWhitelist))
+	mux.HandleFunc("POST /api/remote-images/cache", s.requireAuth(s.handleCacheRemoteImages))
+	mux.HandleFunc("DELETE /api/remote-images/cache", s.requireAuth(s.handleClearRemoteImageCache))
+	mux.HandleFunc("GET /api/remote-images/file/{accountId}/{hash}", s.handleServeCachedRemoteImage)
+
+	mux.HandleFunc("GET /api/contacts", s.requireAuth(s.handleListContacts))
+	mux.HandleFunc("POST /api/contacts", s.requireAuth(s.handleCreateContact))
+	mux.HandleFunc("PUT /api/contacts/{id}", s.requireAuth(s.handleUpdateContact))
+	mux.HandleFunc("DELETE /api/contacts/{id}", s.requireAuth(s.handleDeleteContact))
+	mux.HandleFunc("POST /api/contacts/import-from-mail", s.requireAuth(s.handleImportContactsFromMail))
 
 	mux.HandleFunc("GET /api/drafts", s.requireAuth(s.handleListDrafts))
 	mux.HandleFunc("POST /api/drafts", s.requireAuth(s.handleSaveDraft))

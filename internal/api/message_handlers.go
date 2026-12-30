@@ -380,6 +380,12 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	if draftID != "" {
 		_ = s.Store.DeleteDraft(draftID)
 	}
+	// Auto-collect sent recipients into the address book (Thunderbird Collected Addresses)
+	for _, list := range [][]string{req.To, req.Cc, req.Bcc} {
+		for _, addr := range list {
+			_ = s.Store.RecordContactInteraction("", addr, true)
+		}
+	}
 	// Trigger a quick background sync so the sent email appears in Sent folder
 	go func() {
 		time.Sleep(2 * time.Second)

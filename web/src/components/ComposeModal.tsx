@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bold,
+  BookUser,
   Italic,
   Link2,
   List,
@@ -10,7 +11,7 @@ import {
   Underline,
   X,
 } from 'lucide-react';
-import type { Account, ComposePrefill } from '../types/mail';
+import type { Account, ComposePrefill, Contact } from '../types/mail';
 import { api } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import { ModalDialog } from './ModalDialog';
@@ -18,19 +19,23 @@ import { ModalDialog } from './ModalDialog';
 interface ComposeModalProps {
   open: boolean;
   accounts: Account[];
+  contacts: Contact[];
   prefill: ComposePrefill | null;
   onClose: () => void;
   onSent: (msg: string) => void;
   onDraftSaved: () => void;
+  onContactsRefresh?: () => void;
 }
 
 export const ComposeModal: React.FC<ComposeModalProps> = ({
   open,
   accounts,
+  contacts,
   prefill,
   onClose,
   onSent,
   onDraftSaved,
+  onContactsRefresh,
 }) => {
   const [accountId, setAccountId] = useState('');
   const [to, setTo] = useState('');
@@ -159,6 +164,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
 
       await api.sendMessage(fd);
       onDraftSaved();
+      onContactsRefresh?.();
       onSent('邮件已成功发送！');
       onClose();
     } catch (err: any) {
@@ -209,17 +215,11 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             <label className="w-16 text-xs font-medium shrink-0" style={{ color: 'var(--text-muted)' }}>
               收件人
             </label>
-            <input
-              type="text"
+            <RecipientInput
               value={to}
-              onChange={(e) => setTo(e.target.value)}
-              placeholder="多个收件人用逗号分隔，例如 alice@qq.com, bob@gmail.com"
-              className="flex-1 text-sm py-1.5 px-2.5 rounded-lg border outline-none focus:ring-2 focus:ring-blue-500/35"
-              style={{
-                background: 'var(--bg-app)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-primary)',
-              }}
+              onChange={setTo}
+              contacts={contacts}
+              placeholder="输入姓名/邮箱自动补全，多个用逗号分隔"
             />
             {!showCcBcc && (
               <button
@@ -239,35 +239,13 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 <label className="w-16 text-xs font-medium shrink-0" style={{ color: 'var(--text-muted)' }}>
                   抄送 Cc
                 </label>
-                <input
-                  type="text"
-                  value={cc}
-                  onChange={(e) => setCc(e.target.value)}
-                  placeholder="可选，逗号分隔"
-                  className="flex-1 text-sm py-1.5 px-2.5 rounded-lg border outline-none"
-                  style={{
-                    background: 'var(--bg-app)',
-                    borderColor: 'var(--border-subtle)',
-                    color: 'var(--text-primary)',
-                  }}
-                />
+                <RecipientInput value={cc} onChange={setCc} contacts={contacts} placeholder="可选，输入姓名或邮箱自动补全" />
               </div>
               <div className="flex items-center gap-3">
                 <label className="w-16 text-xs font-medium shrink-0" style={{ color: 'var(--text-muted)' }}>
                   密送 Bcc
                 </label>
-                <input
-                  type="text"
-                  value={bcc}
-                  onChange={(e) => setBcc(e.target.value)}
-                  placeholder="可选，逗号分隔"
-                  className="flex-1 text-sm py-1.5 px-2.5 rounded-lg border outline-none"
-                  style={{
-                    background: 'var(--bg-app)',
-                    borderColor: 'var(--border-subtle)',
-                    color: 'var(--text-primary)',
-                  }}
-                />
+                <RecipientInput value={bcc} onChange={setBcc} contacts={contacts} placeholder="可选，输入姓名或邮箱自动补全" />
               </div>
             </>
           )}
@@ -412,3 +390,168 @@ const FmtBtn: React.FC<{
     <Icon size={14} />
   </button>
 );
+
+interface RecipientInputProps {
+  value: string;
+  onChange: (val: string) => void;
+  contacts: Contact[];
+  placeholder?: string;
+}
+
+const RecipientInput: React.FC<RecipientInputProps> = ({ value, onChange, contacts, placeholder }) => {
+  const [focused, setFocused] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [highlightIdx, setHighlightIdx] = useState(0);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!focused && !pickerOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setFocused(false);
+        setPickerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [focused, pickerOpen]);
+
+  // Active token is the text after the last comma/semicolon
+  const { prefix, currentToken, existingEmails } = useMemo(() => {
+    const parts = value.split(/([,;，])/);
+    const lastToken = parts.length > 0 ? parts[parts.length - 1] : '';
+    const pref = parts.slice(0, -1).join('');
+    const already = new Set(
+      value
+        .split(/[,;，]/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    return { prefix: pref, currentToken: lastToken.trim().toLowerCase(), existingEmails: already };
+  }, [value]);
+
+  const suggestions = useMemo(() => {
+    if (contacts.length === 0) return [];
+    const showAll = pickerOpen && currentToken === '';
+    if (!showAll && currentToken.length < 1) return [];
+    return contacts
+      .filter((c) => {
+        if (existingEmails.has(c.email.toLowerCase())) return false;
+        if (showAll) return true;
+        return (
+          c.name.toLowerCase().includes(currentToken) ||
+          c.email.toLowerCase().includes(currentToken) ||
+          c.groupName.toLowerCase().includes(currentToken)
+        );
+      })
+      .slice(0, 8);
+  }, [contacts, currentToken, existingEmails, pickerOpen]);
+
+  useEffect(() => {
+    setHighlightIdx(0);
+  }, [suggestions.length, currentToken]);
+
+  const insertContact = (c: Contact) => {
+    const cleanPref = prefix.trim();
+    const next = cleanPref
+      ? `${cleanPref.replace(/[,;，]\s*$/, '')}, ${c.email}, `
+      : `${c.email}, `;
+    onChange(next);
+    setPickerOpen(false);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (suggestions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setHighlightIdx((i) => (i + 1) % suggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHighlightIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      if (focused && currentToken.length > 0 && suggestions[highlightIdx]) {
+        e.preventDefault();
+        insertContact(suggestions[highlightIdx]);
+      }
+    } else if (e.key === 'Escape') {
+      setFocused(false);
+      setPickerOpen(false);
+    }
+  };
+
+  const showDropdown = (focused || pickerOpen) && suggestions.length > 0;
+
+  return (
+    <div ref={wrapRef} className="relative flex-1 flex items-center gap-1">
+      <input
+        type="text"
+        value={value}
+        onFocus={() => setFocused(true)}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setFocused(true);
+        }}
+        onKeyDown={handleKeyDown}
+        placeholder={placeholder}
+        className="flex-1 text-sm py-1.5 px-2.5 rounded-lg border outline-none focus:ring-2 focus:ring-blue-500/35"
+        style={{
+          background: 'var(--bg-app)',
+          borderColor: 'var(--border-subtle)',
+          color: 'var(--text-primary)',
+        }}
+      />
+      {contacts.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setPickerOpen((v) => !v)}
+          title="从通讯录选择联系人"
+          className="p-1.5 rounded-lg border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 shrink-0"
+          style={{
+            background: pickerOpen ? 'var(--accent-soft)' : 'var(--bg-app)',
+            borderColor: 'var(--border-subtle)',
+            color: pickerOpen ? 'var(--accent)' : 'var(--text-secondary)',
+          }}
+        >
+          <BookUser size={14} />
+        </button>
+      )}
+      {showDropdown && (
+        <div
+          className="absolute left-0 right-0 top-full mt-1 rounded-xl border shadow-xl py-1 z-50 max-h-56 overflow-y-auto"
+          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+        >
+          {suggestions.map((c, idx) => (
+            <button
+              key={c.id}
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                insertContact(c);
+              }}
+              className="w-full text-left px-3 py-1.5 text-xs flex items-center justify-between gap-2 cursor-pointer"
+              style={{
+                background: idx === highlightIdx ? 'var(--accent-soft)' : 'transparent',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <div className="min-w-0 truncate">
+                <span className="font-semibold">{c.name || c.email}</span>
+                <span className="ml-1.5" style={{ color: 'var(--text-muted)' }}>
+                  &lt;{c.email}&gt;
+                </span>
+              </div>
+              {c.groupName && (
+                <span
+                  className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0"
+                  style={{ background: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                >
+                  {c.groupName}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

@@ -125,6 +125,32 @@ func (v *Vault) VerifySession(token string) bool {
 	return time.Now().Unix() < exp
 }
 
+// SignResource creates a time-limited HMAC token bound to a specific resource key
+// (e.g. "rimg:<sha256>") so strictly sandboxed iframes (opaque origin, no cookies)
+// can safely load locally cached images.
+// Format: "r1.<expiresUnix>.<hexHmac>"
+func (v *Vault) SignResource(resource string, ttl time.Duration) string {
+	exp := time.Now().Add(ttl).Unix()
+	payload := fmt.Sprintf("r1.%d.%s", exp, resource)
+	sig := v.sign(payload)
+	return fmt.Sprintf("r1.%d.%s", exp, sig)
+}
+
+// VerifyResource verifies a resource token produced by SignResource.
+func (v *Vault) VerifyResource(resource, token string) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[0] != "r1" {
+		return false
+	}
+	exp, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || time.Now().Unix() >= exp {
+		return false
+	}
+	payload := fmt.Sprintf("r1.%d.%s", exp, resource)
+	expected := v.sign(payload)
+	return hmac.Equal([]byte(parts[2]), []byte(expected))
+}
+
 func (v *Vault) sign(payload string) string {
 	mac := hmac.New(sha256.New, v.hmacKey)
 	mac.Write([]byte(payload))

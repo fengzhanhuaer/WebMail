@@ -428,6 +428,9 @@ func queryMessagesInShard(
 			item.FolderRole = f.Role
 		}
 		_ = json.Unmarshal([]byte(toJSON), &item.To)
+		item.Subject = DecodeRFC2047(item.Subject)
+		item.FromName = DecodeRFC2047(item.FromName)
+		decodeAddressNames(item.To)
 		item.IsSeen = seen != 0
 		item.IsFlagged = flagged != 0
 		item.IsAnswered = answered != 0
@@ -498,6 +501,11 @@ func getMessageFromShardDB(sdb *sql.DB, acc *Account, id string) (*MessageDetail
 	_ = json.Unmarshal([]byte(toJSON), &d.To)
 	_ = json.Unmarshal([]byte(ccJSON), &d.Cc)
 	_ = json.Unmarshal([]byte(bccJSON), &d.Bcc)
+	d.Subject = DecodeRFC2047(d.Subject)
+	d.FromName = DecodeRFC2047(d.FromName)
+	decodeAddressNames(d.To)
+	decodeAddressNames(d.Cc)
+	decodeAddressNames(d.Bcc)
 	d.IsSeen = seen != 0
 	d.IsFlagged = flagged != 0
 	d.IsAnswered = answered != 0
@@ -510,6 +518,14 @@ func getMessageFromShardDB(sdb *sql.DB, acc *Account, id string) (*MessageDetail
 	}
 	d.Attachments = atts
 	return &d, nil
+}
+
+func decodeAddressNames(addrs []Address) {
+	for i := range addrs {
+		if addrs[i].Name != "" {
+			addrs[i].Name = DecodeRFC2047(addrs[i].Name)
+		}
+	}
 }
 
 func listAttachmentsFromShard(sdb *sql.DB, accountID, messageID string) ([]Attachment, error) {

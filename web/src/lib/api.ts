@@ -1,10 +1,14 @@
 import type {
   Account,
+  AccountStatsResponse,
+  Contact,
   Draft,
   LogEntry,
   MessageDetail,
   MessageSummary,
   ProviderPreset,
+  RemoteImageRuleKind,
+  RemoteImageWhitelistResponse,
   SettingsData,
   UnifiedCounts,
 } from '../types/mail';
@@ -75,6 +79,12 @@ export const api = {
     }),
   createAccount: (payload: any) =>
     request<{ account: Account }>('/api/accounts', { method: 'POST', body: JSON.stringify(payload) }),
+  getAccountStats: (id: string) => request<AccountStatsResponse>(`/api/accounts/${id}/stats`),
+  testExistingAccount: (id: string, payload?: any) =>
+    request<{ ok: boolean; message: string }>(`/api/accounts/${id}/test`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
   updateAccount: (id: string, payload: any) =>
     request<{ account: Account }>(`/api/accounts/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteAccount: (id: string) => request<{ ok: boolean }>(`/api/accounts/${id}`, { method: 'DELETE' }),
@@ -159,6 +169,54 @@ export const api = {
   saveDraft: (payload: any) =>
     request<{ draft: Draft }>('/api/drafts', { method: 'POST', body: JSON.stringify(payload) }),
   deleteDraft: (id: string) => request<{ ok: boolean }>(`/api/drafts/${id}`, { method: 'DELETE' }),
+
+  // Remote Image Whitelist & Local Cache
+  getRemoteImageWhitelist: () => request<RemoteImageWhitelistResponse>('/api/remote-images/whitelist'),
+  addRemoteImageWhitelist: (domains: string[], kind: RemoteImageRuleKind = 'domain') =>
+    request<RemoteImageWhitelistResponse>('/api/remote-images/whitelist', {
+      method: 'POST',
+      body: JSON.stringify({ domains, kind }),
+    }),
+  removeRemoteImageWhitelist: (domain: string, kind: RemoteImageRuleKind = 'domain') =>
+    request<RemoteImageWhitelistResponse>(
+      `/api/remote-images/whitelist?domain=${encodeURIComponent(domain)}&kind=${encodeURIComponent(kind)}`,
+      { method: 'DELETE' }
+    ),
+  cacheRemoteImages: (payload: { accountId: string; urls: string[]; senderEmail?: string; allowOnce?: boolean }) =>
+    request<{ resolved: Record<string, string>; blocked: string[]; failed: string[] }>('/api/remote-images/cache', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  clearRemoteImageCache: (accountId?: string) =>
+    request<{ ok: boolean; deletedCount: number; freedBytes: number; cache: { count: number; totalBytes: number } }>(
+      `/api/remote-images/cache${accountId ? `?accountId=${encodeURIComponent(accountId)}` : ''}`,
+      { method: 'DELETE' }
+    ),
+
+  // Contacts / Address Book
+  listContacts: (params?: { q?: string; group?: string }) => {
+    const usp = new URLSearchParams();
+    if (params?.q) usp.set('q', params.q);
+    if (params?.group) usp.set('group', params.group);
+    const qs = usp.toString();
+    return request<{ contacts: Contact[]; groups: string[] }>(`/api/contacts${qs ? `?${qs}` : ''}`);
+  },
+  createContact: (payload: { name: string; email: string; groupName?: string; notes?: string }) =>
+    request<{ contact: Contact }>('/api/contacts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateContact: (id: string, payload: { name: string; email: string; groupName?: string; notes?: string }) =>
+    request<{ contact: Contact }>(`/api/contacts/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteContact: (id: string) => request<{ ok: boolean }>(`/api/contacts/${id}`, { method: 'DELETE' }),
+  importContactsFromMail: () =>
+    request<{ ok: boolean; imported: number; scanned: number; contacts: Contact[]; groups: string[] }>(
+      '/api/contacts/import-from-mail',
+      { method: 'POST' }
+    ),
 
   // Logs
   listLogs: (params?: { level?: string; category?: string; limit?: number }) => {

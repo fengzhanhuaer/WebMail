@@ -4,27 +4,51 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Globe,
+  HardDrive,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
   Lock,
+  Mail,
+  Plus,
   RefreshCw,
   Shield,
+  Trash2,
   Wifi,
   XCircle,
 } from 'lucide-react';
-import type { SettingsData } from '../types/mail';
+import type { RemoteImageCacheStats, RemoteImageRule, RemoteImageRuleKind, SettingsData } from '../types/mail';
 import { api } from '../lib/api';
+import { formatBytes } from '../lib/format';
 import { ModalDialog } from './ModalDialog';
+
+export type SettingsTab = 'oauth' | 'remoteImages' | 'sync' | 'security' | 'update';
 
 interface SettingsModalProps {
   open: boolean;
+  initialTab?: SettingsTab;
   onClose: () => void;
   onSaved: (msg: string) => void;
+  onWhitelistChanged?: (rules: RemoteImageRule[]) => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onSaved }) => {
-  const [tab, setTab] = useState<'oauth' | 'sync' | 'security' | 'update'>('oauth');
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  initialTab = 'oauth',
+  onClose,
+  onSaved,
+  onWhitelistChanged,
+}) => {
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [settings, setSettings] = useState<SettingsData | null>(null);
+
+  // Remote image whitelist & cache
+  const [whitelistRules, setWhitelistRules] = useState<RemoteImageRule[]>([]);
+  const [cacheStats, setCacheStats] = useState<RemoteImageCacheStats>({ count: 0, totalBytes: 0 });
+  const [newWhitelistDomain, setNewWhitelistDomain] = useState('');
+  const [newWhitelistKind, setNewWhitelistKind] = useState<RemoteImageRuleKind>('domain');
+  const [clearingCache, setClearingCache] = useState(false);
 
   // OAuth fields
   const [outlookClientId, setOutlookClientId] = useState('');
@@ -134,6 +158,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
 
   useEffect(() => {
     if (!open) return;
+    setTab(initialTab);
     setMessage(null);
     api.getSettings().then((data) => {
       setSettings(data);
@@ -145,8 +170,66 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
       setGmailClientSecret('');
       setSyncInterval(data.syncIntervalSeconds || 180);
     });
+    api
+      .getRemoteImageWhitelist()
+      .then((res) => {
+        setWhitelistRules(res.rules || []);
+        setCacheStats(res.cache || { count: 0, totalBytes: 0 });
+      })
+      .catch(() => {});
     api.getVersion().then(setVerInfo).catch(() => {});
-  }, [open]);
+  }, [open, initialTab]);
+
+  const handleAddWhitelist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newWhitelistDomain.trim();
+    if (!trimmed) return;
+    setSaving(true);
+    setMessage(null);
+    try {
+      const res = await api.addRemoteImageWhitelist([trimmed], newWhitelistKind);
+      setWhitelistRules(res.rules || []);
+      setCacheStats(res.cache || cacheStats);
+      setNewWhitelistDomain('');
+      onWhitelistChanged?.(res.rules || []);
+      setMessage({ type: 'ok', text: `已将 ${trimmed} 加入白名单，后续来自该域名的远程图片将自动下载缓存至本地。` });
+    } catch (err: any) {
+      setMessage({ type: 'err', text: err.message || '添加白名单失败' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRemoveWhitelist = async (rule: RemoteImageRule) => {
+    setMessage(null);
+    try {
+      const res = await api.removeRemoteImageWhitelist(rule.domain, rule.kind);
+      setWhitelistRules(res.rules || []);
+      setCacheStats(res.cache || cacheStats);
+      onWhitelistChanged?.(res.rules || []);
+      setMessage({ type: 'ok', text: `已从白名单移除 ${rule.domain}` });
+    } catch (err: any) {
+      setMessage({ type: 'err', text: err.message || '移除失败' });
+    }
+  };
+
+  const handleClearRemoteCache = async () => {
+    if (!window.confirm('确定要清理所有已下载到本地的远程图片缓存吗？（白名单域名规则不会受影响）')) return;
+    setClearingCache(true);
+    setMessage(null);
+    try {
+      const res = await api.clearRemoteImageCache();
+      setCacheStats(res.cache || { count: 0, totalBytes: 0 });
+      setMessage({
+        type: 'ok',
+        text: `已清理 ${res.deletedCount} 张本地缓存图片，释放 ${formatBytes(res.freedBytes)} 空间。`,
+      });
+    } catch (err: any) {
+      setMessage({ type: 'err', text: err.message || '清理失败' });
+    } finally {
+      setClearingCache(false);
+    }
+  };
 
   const copyText = async (key: string, value: string) => {
     try {
@@ -239,6 +322,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
         {/* Tabs */}
         <div className="flex gap-1.5 border-b pb-2.5 flex-wrap" style={{ borderColor: 'var(--border-subtle)' }}>
           <TabBtn active={tab === 'oauth'} icon={Shield} label="OAuth 2.0 配置" onClick={() => { setTab('oauth'); setMessage(null); }} />
+          <TabBtn active={tab === 'remoteImages'} icon={ImageIcon} label="远程图片" onClick={() => { setTab('remoteImages'); setMessage(null); }} />
           <TabBtn active={tab === 'sync'} icon={RefreshCw} label="同步周期" onClick={() => { setTab('sync'); setMessage(null); }} />
           <TabBtn active={tab === 'security'} icon={Lock} label="账号与密码" onClick={() => { setTab('security'); setMessage(null); }} />
           <TabBtn active={tab === 'update'} icon={ArrowUpCircle} label="系统更新" onClick={() => { setTab('update'); setMessage(null); }} />
@@ -411,6 +495,138 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
               </button>
             </div>
           </form>
+        )}
+
+        {tab === 'remoteImages' && (
+          <div className="space-y-4">
+            {/* Local cache stats */}
+            <div
+              className="p-4 rounded-xl border space-y-2.5 text-xs"
+              style={{ background: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  <HardDrive size={15} style={{ color: 'var(--accent)' }} />
+                  <span>本地远程图片缓存</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={clearingCache || cacheStats.count === 0}
+                  onClick={handleClearRemoteCache}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border cursor-pointer hover:bg-red-500/10 hover:text-red-500 disabled:opacity-50"
+                  style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+                >
+                  {clearingCache ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+                  <span>清理本地缓存</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-4 flex-wrap" style={{ color: 'var(--text-secondary)' }}>
+                <span>
+                  已缓存图片：<strong style={{ color: 'var(--text-primary)' }}>{cacheStats.count}</strong> 张
+                </span>
+                <span>
+                  占用空间：<strong style={{ color: 'var(--text-primary)' }}>{formatBytes(cacheStats.totalBytes)}</strong>
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                白名单命中的远程图片会在同步新邮件及打开邮件时按邮箱账号隔离下载到本地，并按域名与一级哈希分桶存放（
+                <code>accounts/&lt;账号目录&gt;/remote_images/&lt;域名&gt;/&lt;hash前2位&gt;/</code>
+                ），防止单目录文件过多且支持单账号打包迁移。
+              </p>
+            </div>
+
+            {/* Whitelist manager */}
+            <div
+              className="p-4 rounded-xl border space-y-3"
+              style={{ background: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div>
+                <h3 className="text-sm font-semibold">域名白名单（支持子域名自动匹配）</h3>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  例如添加 <code>github.com</code> 将自动匹配 <code>github.com</code> 及所有子域名（如 <code>cdn.github.com</code>）。
+                </p>
+              </div>
+
+              <form onSubmit={handleAddWhitelist} className="flex items-center gap-2 flex-wrap sm:flex-nowrap text-xs">
+                <select
+                  value={newWhitelistKind}
+                  onChange={(e) => setNewWhitelistKind(e.target.value as RemoteImageRuleKind)}
+                  className="px-2.5 py-2 rounded-lg border shrink-0"
+                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
+                >
+                  <option value="domain">图片域名</option>
+                  <option value="sender">发件人域名</option>
+                </select>
+                <input
+                  value={newWhitelistDomain}
+                  onChange={(e) => setNewWhitelistDomain(e.target.value)}
+                  placeholder={newWhitelistKind === 'domain' ? '例如：avatars.githubusercontent.com' : '例如：github.com'}
+                  className="flex-1 min-w-0 px-2.5 py-2 rounded-lg border"
+                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
+                />
+                <button
+                  type="submit"
+                  disabled={saving || !newWhitelistDomain.trim()}
+                  className="inline-flex items-center gap-1 px-3.5 py-2 rounded-lg font-semibold text-white shrink-0 cursor-pointer disabled:opacity-50"
+                  style={{ background: 'var(--accent)' }}
+                >
+                  <Plus size={13} />
+                  <span>添加</span>
+                </button>
+              </form>
+
+              {whitelistRules.length === 0 ? (
+                <div
+                  className="text-xs py-6 text-center rounded-lg border border-dashed"
+                  style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+                >
+                  暂无白名单域名。首次打开含远程图片的邮件时，可在顶部提示条点击「白名单选项」快速添加。
+                </div>
+              ) : (
+                <div
+                  className="rounded-lg border divide-y max-h-60 overflow-y-auto"
+                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                >
+                  {whitelistRules.map((rule) => (
+                    <div
+                      key={`${rule.kind}:${rule.domain}`}
+                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {rule.kind === 'sender' ? (
+                          <Mail size={13} className="text-emerald-500 shrink-0" />
+                        ) : (
+                          <Globe size={13} className="text-amber-500 shrink-0" />
+                        )}
+                        <code className="font-mono font-medium truncate">
+                          {rule.kind === 'sender' ? `@${rule.domain}` : rule.domain}
+                        </code>
+                        <span
+                          className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0"
+                          style={{
+                            background: rule.kind === 'sender' ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)',
+                            color: rule.kind === 'sender' ? '#10b981' : '#d97706',
+                          }}
+                        >
+                          {rule.kind === 'sender' ? '发件人域名' : '图片域名'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveWhitelist(rule)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] cursor-pointer hover:bg-red-500/10 hover:text-red-500 shrink-0"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <Trash2 size={12} />
+                        <span>移除</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         )}
 
         {tab === 'sync' && (

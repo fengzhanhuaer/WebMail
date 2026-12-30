@@ -3,9 +3,12 @@ import type {
   Account,
   ActiveSelection,
   ComposePrefill,
+  Contact,
   Draft,
   MessageDetail,
   MessageSummary,
+  RemoteImageRule,
+  RemoteImageRuleKind,
   UnifiedCounts,
 } from './types/mail';
 import { api } from './lib/api';
@@ -16,7 +19,9 @@ import { MessageList } from './components/MessageList';
 import { ReadingPane } from './components/ReadingPane';
 import { ComposeModal } from './components/ComposeModal';
 import { AccountModal } from './components/AccountModal';
-import { SettingsModal } from './components/SettingsModal';
+import { AccountManageModal } from './components/AccountManageModal';
+import { ContactsModal } from './components/ContactsModal';
+import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { LogsModal } from './components/LogsModal';
 import { DeleteAccountModal } from './components/DeleteAccountModal';
 
@@ -68,7 +73,12 @@ export default function App() {
   const [composeOpen, setComposeOpen] = useState(false);
   const [composePrefill, setComposePrefill] = useState<ComposePrefill | null>(null);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const [managingAccount, setManagingAccount] = useState<Account | null>(null);
+  const [contactsOpen, setContactsOpen] = useState(false);
+  const [contacts, setContacts] = useState<Contact[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('oauth');
+  const [remoteImageRules, setRemoteImageRules] = useState<RemoteImageRule[]>([]);
   const [logsOpen, setLogsOpen] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState<Account | null>(null);
   const [toast, setToast] = useState<{ text: string; kind: 'info' | 'err' } | null>(null);
@@ -137,6 +147,67 @@ export default function App() {
     }
   }, []);
 
+  const refreshRemoteImageWhitelist = useCallback(async () => {
+    try {
+      const res = await api.getRemoteImageWhitelist();
+      setRemoteImageRules(res.rules || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refreshContacts = useCallback(async () => {
+    try {
+      const res = await api.listContacts();
+      setContacts(res.contacts || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleSaveSenderContact = useCallback(
+    async (name: string, email: string) => {
+      try {
+        await api.createContact({ name, email });
+        await refreshContacts();
+        showToast(`已将 ${name || email} 保存到通讯录`);
+      } catch (err: any) {
+        showToast(err.message || '保存联系人失败', 'err');
+      }
+    },
+    [refreshContacts, showToast]
+  );
+
+  const handleComposeToContact = useCallback(
+    (c: Contact) => {
+      setComposePrefill({
+        accountId: accounts[0]?.id,
+        to: c.email,
+      });
+      setComposeOpen(true);
+    },
+    [accounts]
+  );
+
+  const handleAddRemoteImageWhitelist = useCallback(
+    async (domains: string[], kind: RemoteImageRuleKind) => {
+      try {
+        const res = await api.addRemoteImageWhitelist(domains, kind);
+        setRemoteImageRules(res.rules || []);
+        const label = domains.length === 1 ? (kind === 'sender' ? `@${domains[0]}` : domains[0]) : `${domains.length} 个域名`;
+        showToast(`已将 ${label} 加入白名单，后续将自动下载远程图片至本地`);
+      } catch (err: any) {
+        showToast(err.message || '添加域名白名单失败', 'err');
+      }
+    },
+    [showToast]
+  );
+
+  const openSettingsAt = useCallback((tab: SettingsTab = 'oauth') => {
+    setSettingsInitialTab(tab);
+    setSettingsOpen(true);
+  }, []);
+
   const loadMessages = useCallback(
     async (offset = 0, append = false) => {
       setListLoading(true);
@@ -165,7 +236,9 @@ export default function App() {
     if (!authenticated) return;
     refreshAccountsAndCounts();
     refreshDrafts();
-  }, [authenticated, refreshAccountsAndCounts, refreshDrafts]);
+    refreshRemoteImageWhitelist();
+    refreshContacts();
+  }, [authenticated, refreshAccountsAndCounts, refreshDrafts, refreshRemoteImageWhitelist, refreshContacts]);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -233,7 +306,17 @@ export default function App() {
       const tag = (e.target as HTMLElement)?.tagName;
       const isEditable =
         tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable;
-      if (isEditable || composeOpen || addAccountOpen || settingsOpen || logsOpen || deletingAccount) return;
+      if (
+        isEditable ||
+        composeOpen ||
+        addAccountOpen ||
+        managingAccount ||
+        contactsOpen ||
+        settingsOpen ||
+        logsOpen ||
+        deletingAccount
+      )
+        return;
 
       if (e.key === '/') {
         e.preventDefault();
@@ -258,7 +341,19 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [authenticated, composeOpen, addAccountOpen, settingsOpen, logsOpen, deletingAccount, messages, selectedId, handleSelectMessage]);
+  }, [
+    authenticated,
+    composeOpen,
+    addAccountOpen,
+    managingAccount,
+    contactsOpen,
+    settingsOpen,
+    logsOpen,
+    deletingAccount,
+    messages,
+    selectedId,
+    handleSelectMessage,
+  ]);
 
   const handleToggleStar = async (msg: MessageSummary | MessageDetail, e?: React.MouseEvent) => {
     e?.stopPropagation();
@@ -447,9 +542,11 @@ export default function App() {
           api.syncAccount(id);
           showToast('正在后台同步邮箱…');
         }}
+        onManageAccount={(acc) => setManagingAccount(acc)}
         onDeleteAccount={(acc) => setDeletingAccount(acc)}
         onOpenAddAccount={() => setAddAccountOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenContacts={() => setContactsOpen(true)}
+        onOpenSettings={() => openSettingsAt('oauth')}
         onOpenLogs={() => setLogsOpen(true)}
         onToggleTheme={() => setDarkMode((d) => !d)}
         onLogout={handleLogout}
@@ -479,6 +576,11 @@ export default function App() {
         loading={detailLoading}
         accounts={accounts}
         darkMode={darkMode}
+        contacts={contacts}
+        remoteImageRules={remoteImageRules}
+        onAddRemoteImageWhitelist={handleAddRemoteImageWhitelist}
+        onOpenRemoteImageSettings={() => openSettingsAt('remoteImages')}
+        onSaveSenderContact={handleSaveSenderContact}
         onReply={handleReply}
         onForward={handleForward}
         onToggleSeen={handleToggleSeen}
@@ -492,6 +594,7 @@ export default function App() {
       <ComposeModal
         open={composeOpen}
         accounts={accounts}
+        contacts={contacts}
         prefill={composePrefill}
         onClose={() => setComposeOpen(false)}
         onSent={(msg) => showToast(msg)}
@@ -499,6 +602,7 @@ export default function App() {
           refreshDrafts();
           refreshAccountsAndCounts();
         }}
+        onContactsRefresh={refreshContacts}
       />
 
       <AccountModal
@@ -508,13 +612,37 @@ export default function App() {
           refreshAccountsAndCounts();
           showToast('邮箱账号已添加，正在同步文件夹与最新邮件…');
         }}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => openSettingsAt('oauth')}
+      />
+
+      <AccountManageModal
+        account={managingAccount}
+        onClose={() => setManagingAccount(null)}
+        onUpdated={(msg) => {
+          refreshAccountsAndCounts();
+          showToast(msg);
+        }}
+        onSyncAccount={(id) => {
+          api.syncAccount(id);
+          showToast('正在后台同步邮箱…');
+        }}
+        onOpenOAuthSettings={() => openSettingsAt('oauth')}
+      />
+
+      <ContactsModal
+        open={contactsOpen}
+        onClose={() => setContactsOpen(false)}
+        onComposeTo={handleComposeToContact}
+        onContactsChanged={(list) => setContacts(list)}
+        onToast={showToast}
       />
 
       <SettingsModal
         open={settingsOpen}
+        initialTab={settingsInitialTab}
         onClose={() => setSettingsOpen(false)}
         onSaved={(msg) => showToast(msg)}
+        onWhitelistChanged={(rules) => setRemoteImageRules(rules)}
       />
 
       <LogsModal open={logsOpen} onClose={() => setLogsOpen(false)} />
