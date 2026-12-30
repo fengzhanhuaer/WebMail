@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -25,7 +26,32 @@ import (
 	"webmail/internal/oauth"
 )
 
-const syncFetchChunkSize = 50
+const (
+	syncFetchChunkSize    = 50
+	syncFetchChunkSize163 = 25 // Smaller batches for NetEase 163/qiye163 to reduce Fetch volume limit spikes
+)
+
+// ErrRateLimited indicates the remote IMAP server temporarily throttled FETCH/sync volume
+// (e.g. NetEase 163 "NO FETCH Fetch volume limit exceed"). The syncer backs off and retries automatically.
+var ErrRateLimited = errors.New("imap rate limited")
+
+// IsRateLimitError checks whether an IMAP error represents a temporary provider traffic/volume limit.
+func IsRateLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrRateLimited) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "volume limit") ||
+		strings.Contains(lower, "limit exceed") ||
+		strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "too many") ||
+		strings.Contains(lower, "over quota") ||
+		strings.Contains(lower, "bandwidth") ||
+		strings.Contains(lower, "throttl")
+}
 
 // ClientService wraps IMAP & SMTP operations using the shared store, vault, and OAuth manager.
 type ClientService struct {
@@ -33,6 +59,9 @@ type ClientService struct {
 	Vault        *crypto.Vault
 	OAuth        *oauth.Manager
 	RemoteImages *RemoteImageService
+
+	reconcileMu     sync.Mutex
+	reconciledCount map[string]uint32 // "accountID:folderID" -> server NumMessages already reconciled
 
 	// Optional overrides for unit-testing remote contacts synchronization
 	ContactsHTTPClient    *http.Client
@@ -298,17 +327,43 @@ func (s *ClientService) SyncAccount(ctx context.Context, acc *db.Account, onProg
 			continue
 		}
 		n, err := s.syncFolder(ctx, c, acc, folder, onProgress)
+		newCount += n
 		if err != nil {
+			if IsRateLimitError(err) {
+				// Stop hitting remaining folders immediately so the provider's quota cooldown recovers faster.
+				msg := fmt.Sprintf("触发服务器临时下载流量限制（%v），已保存进度，将自动稍后重试", err)
+				applog.Warn("sync", fmt.Sprintf("暂停同步 %s（限流退避）", acc.Email), msg)
+				_ = s.Store.UpdateAccountSyncStatus(acc.ID, nil, msg)
+				return newCount, fmt.Errorf("%w: %v", ErrRateLimited, err)
+			}
 			// Don't abort entire account if one minor folder fails, but log it for visibility
 			applog.Warn("sync", fmt.Sprintf("跳过文件夹 %s (%s)", folder.RemoteName, acc.Email), err.Error())
 			continue
 		}
-		newCount += n
 	}
 
 	now := time.Now().UTC()
 	_ = s.Store.UpdateAccountSyncStatus(acc.ID, &now, "")
 	return newCount, nil
+}
+
+func (s *ClientService) alreadyReconciledAt(accountID, folderID string, serverCount uint32) bool {
+	s.reconcileMu.Lock()
+	defer s.reconcileMu.Unlock()
+	if s.reconciledCount == nil {
+		return false
+	}
+	prev, ok := s.reconciledCount[accountID+":"+folderID]
+	return ok && prev == serverCount
+}
+
+func (s *ClientService) markReconciledAt(accountID, folderID string, serverCount uint32) {
+	s.reconcileMu.Lock()
+	defer s.reconcileMu.Unlock()
+	if s.reconciledCount == nil {
+		s.reconciledCount = make(map[string]uint32)
+	}
+	s.reconciledCount[accountID+":"+folderID] = serverCount
 }
 
 func (s *ClientService) syncFolder(
@@ -333,6 +388,18 @@ func (s *ClientService) syncFolder(
 	if folder.UIDValidity != 0 && folder.UIDValidity != sel.UIDValidity {
 		lastUID = 0
 		historySynced = false
+	}
+
+	// Automatic background reconciliation: if SELECT reports more messages on the server than we
+	// have locally, switch to full UID diff mode once for this server count to download any missed
+	// historical emails (e.g. after earlier rate-limits or partial fetches) without user action.
+	reconciling := false
+	if historySynced && int(sel.NumMessages) > folder.TotalCount && !s.alreadyReconciledAt(acc.ID, folder.ID, sel.NumMessages) {
+		historySynced = false
+		reconciling = true
+		applog.Info("sync",
+			fmt.Sprintf("检测到文件夹 %s (%s) 本地 %d 封少于服务器 %d 封，自动补全缺失邮件",
+				folder.DisplayName, acc.Email, folder.TotalCount, sel.NumMessages))
 	}
 
 	var uidsToFetch []imap.UID
@@ -402,6 +469,7 @@ func (s *ClientService) syncFolder(
 	if len(uidsToFetch) == 0 {
 		_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, sel.UIDValidity, maxUID, true)
 		_ = s.Store.RefreshFolderCounts(acc.ID, folder.ID)
+		s.markReconciledAt(acc.ID, folder.ID, sel.NumMessages)
 		return 0, nil
 	}
 
@@ -410,7 +478,13 @@ func (s *ClientService) syncFolder(
 		return 0, err
 	}
 
-	if !historySynced && len(uidsToFetch) > syncFetchChunkSize {
+	chunkSize := syncFetchChunkSize
+	isNetEase := acc.Provider == "163" || acc.Provider == "qiye163"
+	if isNetEase {
+		chunkSize = syncFetchChunkSize163
+	}
+
+	if !historySynced && len(uidsToFetch) > chunkSize {
 		applog.Info("sync", fmt.Sprintf("开始全量回填文件夹 %s (%s)，待下载 %d 封历史邮件", folder.DisplayName, acc.Email, len(uidsToFetch)))
 	}
 
@@ -418,12 +492,12 @@ func (s *ClientService) syncFolder(
 	completedAll := true
 	seenMaxUID := lastUID
 
-	for start := 0; start < len(uidsToFetch); start += syncFetchChunkSize {
+	for start := 0; start < len(uidsToFetch); start += chunkSize {
 		if ctx.Err() != nil {
 			completedAll = false
 			break
 		}
-		end := start + syncFetchChunkSize
+		end := start + chunkSize
 		if end > len(uidsToFetch) {
 			end = len(uidsToFetch)
 		}
@@ -446,6 +520,15 @@ func (s *ClientService) syncFolder(
 		if onProgress != nil && chunkFetched > 0 {
 			onProgress(chunkFetched)
 		}
+
+		// Gentle pacing between batches for NetEase 163 to reduce Fetch volume limit triggers
+		if isNetEase && end < len(uidsToFetch) {
+			select {
+			case <-time.After(200 * time.Millisecond):
+			case <-ctx.Done():
+				completedAll = false
+			}
+		}
 	}
 
 	finalMaxUID := seenMaxUID
@@ -454,6 +537,9 @@ func (s *ClientService) syncFolder(
 	}
 	_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, sel.UIDValidity, finalMaxUID, completedAll)
 	_ = s.Store.RefreshFolderCounts(acc.ID, folder.ID)
+	if completedAll && (reconciling || !historySynced) {
+		s.markReconciledAt(acc.ID, folder.ID, sel.NumMessages)
+	}
 	return fetchedCount, nil
 }
 

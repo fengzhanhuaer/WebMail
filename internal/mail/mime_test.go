@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,5 +123,17 @@ func TestParseRawMessageSavesAttachmentsInPrefixBucket(t *testing.T) {
 	diskPath := filepath.Join(attDir, bucket, att.ID+"_report.txt")
 	if _, err := os.Stat(diskPath); err != nil {
 		t.Fatalf("expected attachment file at %s: %v", diskPath, err)
+	}
+}
+
+func TestIsRateLimitErrorDetection(t *testing.T) {
+	if !IsRateLimitError(errors.New("imap: NO FETCH Fetch volume limit exceed")) {
+		t.Fatalf("expected 163 Fetch volume limit exceed to be detected as rate limit")
+	}
+	if !IsRateLimitError(ErrRateLimited) {
+		t.Fatalf("expected ErrRateLimited sentinel to match")
+	}
+	if IsRateLimitError(errors.New("imap: NO SELECT Mailbox does not exist")) {
+		t.Fatalf("unexpected rate limit detection on normal IMAP error")
 	}
 }

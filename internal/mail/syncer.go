@@ -3,6 +3,7 @@ package mail
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -10,6 +11,8 @@ import (
 
 	"webmail/internal/applog"
 )
+
+const rateLimitRetryDelay = 15 * time.Minute
 
 // Event is pushed to connected web clients over SSE (/api/events).
 type Event struct {
@@ -25,8 +28,9 @@ type Syncer struct {
 	Client          *ClientService
 	DefaultInterval time.Duration
 
-	mu       sync.Mutex
-	inFlight map[string]bool
+	mu            sync.Mutex
+	inFlight      map[string]bool
+	cooldownUntil map[string]time.Time
 
 	subMu       sync.RWMutex
 	subscribers map[chan Event]struct{}
@@ -42,6 +46,7 @@ func NewSyncer(client *ClientService, defaultInterval time.Duration) *Syncer {
 		Client:          client,
 		DefaultInterval: defaultInterval,
 		inFlight:        make(map[string]bool),
+		cooldownUntil:   make(map[string]time.Time),
 		subscribers:     make(map[chan Event]struct{}),
 		stopCh:          make(chan struct{}),
 	}
@@ -118,17 +123,51 @@ func (sy *Syncer) currentInterval() time.Duration {
 	return sy.DefaultInterval
 }
 
-// SyncAllAsync triggers non-blocking sync for every enabled account.
+// SyncAllAsync triggers non-blocking sync for every enabled account (skipping accounts
+// currently in automatic rate-limit cooldown).
 func (sy *Syncer) SyncAllAsync() {
 	accounts, err := sy.Client.Store.ListAccounts()
 	if err != nil {
 		return
 	}
+	now := time.Now()
 	for _, acc := range accounts {
-		if acc.SyncEnabled {
-			sy.TriggerAccountSync(acc.ID)
+		if !acc.SyncEnabled {
+			continue
 		}
+		sy.mu.Lock()
+		until := sy.cooldownUntil[acc.ID]
+		sy.mu.Unlock()
+		if now.Before(until) {
+			continue
+		}
+		sy.TriggerAccountSync(acc.ID)
 	}
+}
+
+func (sy *Syncer) scheduleRateLimitRetry(accountID, email string, delay time.Duration) {
+	retryAt := time.Now().Add(delay)
+	sy.mu.Lock()
+	sy.cooldownUntil[accountID] = retryAt
+	sy.mu.Unlock()
+
+	applog.Info("sync",
+		fmt.Sprintf("已为 %s 安排限流后自动重试", email),
+		fmt.Sprintf("retry_in=%s retry_at=%s", delay, retryAt.Format("15:04:05")))
+
+	go func() {
+		select {
+		case <-time.After(delay):
+			sy.mu.Lock()
+			if cur, ok := sy.cooldownUntil[accountID]; ok && !time.Now().Before(cur) {
+				delete(sy.cooldownUntil, accountID)
+			}
+			sy.mu.Unlock()
+			sy.TriggerAccountSync(accountID)
+		case <-sy.stopCh:
+			return
+		}
+	}()
 }
 
 // TriggerAccountSync starts a background sync for an account if not already syncing.
@@ -139,6 +178,7 @@ func (sy *Syncer) TriggerAccountSync(accountID string) bool {
 		return false
 	}
 	sy.inFlight[accountID] = true
+	delete(sy.cooldownUntil, accountID)
 	sy.mu.Unlock()
 
 	go func() {
@@ -162,6 +202,11 @@ func (sy *Syncer) TriggerAccountSync(accountID string) bool {
 			sy.Broadcast(Event{Type: "sync_progress", AccountID: acc.ID, NewCount: batchCount})
 		})
 		if err != nil {
+			if errors.Is(err, ErrRateLimited) || IsRateLimitError(err) {
+				sy.scheduleRateLimitRetry(acc.ID, acc.Email, rateLimitRetryDelay)
+				sy.Broadcast(Event{Type: "sync_complete", AccountID: acc.ID, NewCount: n})
+				return
+			}
 			applog.Error("sync", fmt.Sprintf("同步邮箱 %s 失败", acc.Email), err.Error())
 			sy.Broadcast(Event{Type: "sync_error", AccountID: acc.ID, Message: err.Error()})
 			return
