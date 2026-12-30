@@ -73,7 +73,7 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	// Auto-mark as read if requested and currently unseen
 	if r.URL.Query().Get("markRead") == "1" && !msg.IsSeen {
 		seen := true
-		_ = s.Store.UpdateMessageFlags(msg.ID, &seen, nil)
+		_ = s.Store.UpdateMessageFlags(msg.AccountID, msg.ID, &seen, nil)
 		msg.IsSeen = true
 		go s.syncFlagsAsync(msg.AccountID, msg.FolderID, msg.UID, &seen, nil)
 	}
@@ -98,7 +98,7 @@ func (s *Server) handleUpdateMessageFlags(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if err := s.Store.UpdateMessageFlags(id, body.IsSeen, body.IsFlagged); err != nil {
+	if err := s.Store.UpdateMessageFlags(msg.AccountID, id, body.IsSeen, body.IsFlagged); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -112,7 +112,7 @@ func (s *Server) syncFlagsAsync(accountID, folderID string, uid uint32, isSeen, 
 	if err != nil || acc == nil {
 		return
 	}
-	folder, err := s.Store.GetFolder(folderID)
+	folder, err := s.Store.GetFolderInAccount(accountID, folderID)
 	if err != nil || folder == nil {
 		return
 	}
@@ -137,14 +137,10 @@ func (s *Server) handleMoveMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	srcFolder, _ := s.Store.GetFolder(msg.FolderID)
-	dstFolder, _ := s.Store.GetFolder(body.TargetFolderID)
+	srcFolder, _ := s.Store.GetFolderInAccount(msg.AccountID, msg.FolderID)
+	dstFolder, _ := s.Store.GetFolderInAccount(msg.AccountID, body.TargetFolderID)
 	if srcFolder == nil || dstFolder == nil {
 		writeError(w, http.StatusNotFound, "文件夹不存在")
-		return
-	}
-	if srcFolder.AccountID != dstFolder.AccountID {
-		writeError(w, http.StatusBadRequest, "仅支持在同一个邮箱账号的文件夹之间移动邮件")
 		return
 	}
 
@@ -158,7 +154,7 @@ func (s *Server) handleMoveMessage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := s.Store.MoveMessageLocal(msg.ID, dstFolder.ID); err != nil {
+	if err := s.Store.MoveMessageLocal(msg.AccountID, msg.ID, dstFolder.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -175,7 +171,7 @@ func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
 
 	permanent := r.URL.Query().Get("permanent") == "1" || msg.FolderRole == "trash"
 	acc, _ := s.Store.GetAccount(msg.AccountID)
-	srcFolder, _ := s.Store.GetFolder(msg.FolderID)
+	srcFolder, _ := s.Store.GetFolderInAccount(msg.AccountID, msg.FolderID)
 
 	if !permanent {
 		// Move to Trash folder if it exists
@@ -186,7 +182,7 @@ func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
 				defer cancel()
 				_ = s.Mail.MoveRemoteMessage(ctx, acc, srcFolder, trashFolder, msg.UID)
 			}
-			_ = s.Store.MoveMessageLocal(msg.ID, trashFolder.ID)
+			_ = s.Store.MoveMessageLocal(msg.AccountID, msg.ID, trashFolder.ID)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "movedToTrash": true})
 			return
 		}
@@ -197,7 +193,7 @@ func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		_ = s.Mail.DeleteRemoteMessage(ctx, acc, srcFolder, msg.UID)
 	}
-	if err := s.Store.DeleteMessageLocal(msg.ID); err != nil {
+	if err := s.Store.DeleteMessageLocal(msg.AccountID, msg.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -211,7 +207,12 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	f, err := os.Open(att.StoragePath)
+	diskPath, err := s.Store.ResolveAttachmentPath(att)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := os.Open(diskPath)
 	if err != nil {
 		http.NotFound(w, r)
 		return

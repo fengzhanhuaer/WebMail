@@ -67,8 +67,9 @@ var (
 	reMultiSpace  = regexp.MustCompile(`\s+`)
 )
 
-// ParseRawMessage parses an RFC 5322 email into a db.MessageDetail and stores attachments on disk.
-func ParseRawMessage(raw []byte, dataDir, accountID, folderID string, uid uint32) (*db.MessageDetail, error) {
+// ParseRawMessage parses an RFC 5322 email into a db.MessageDetail and stores attachments
+// inside accountAttDir (<DataDir>/accounts/<db_dir>/attachments) using portable relative paths.
+func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid uint32) (*db.MessageDetail, error) {
 	msgID := uuid.NewString()
 	mr, err := mail.CreateReader(bytes.NewReader(raw))
 	if err != nil {
@@ -123,7 +124,7 @@ func ParseRawMessage(raw []byte, dataDir, accountID, folderID string, uid uint32
 	var attachments []db.Attachment
 	hasNonInlineAtt := false
 
-	attDir := filepath.Join(dataDir, "attachments", accountID)
+	attDir := accountAttDir
 
 	for {
 		p, err := mr.NextPart()
@@ -245,7 +246,8 @@ func saveAttachmentFile(attDir, msgID, filename, contentType, cid string, isInli
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	diskPath := filepath.Join(attDir, attID+"_"+safeName)
+	fileName := attID + "_" + safeName
+	diskPath := filepath.Join(attDir, fileName)
 	if err := os.WriteFile(diskPath, data, 0o600); err != nil {
 		return db.Attachment{}, err
 	}
@@ -257,7 +259,7 @@ func saveAttachmentFile(attDir, msgID, filename, contentType, cid string, isInli
 		ContentID:   cid,
 		IsInline:    isInline,
 		SizeBytes:   int64(len(data)),
-		StoragePath: diskPath,
+		StoragePath: "attachments/" + fileName,
 	}, nil
 }
 

@@ -18,6 +18,7 @@ type Config struct {
 	MasterKey           string
 	AuthUsername        string
 	AuthPassword        string
+	MaxMailDBMB         int64
 	SyncIntervalSeconds int
 
 	GoogleClientID     string
@@ -40,12 +41,18 @@ func Load() (*Config, error) {
 			syncInterval = v
 		}
 	}
+	var maxMailDBMB int64 = 2048 // 2GB per shard by default
+	if raw := os.Getenv("MAX_MAIL_DB_MB"); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v >= 16 {
+			maxMailDBMB = v
+		}
+	}
 
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Join(dataDir, "attachments"), 0o700); err != nil {
-		return nil, fmt.Errorf("create attachments dir: %w", err)
+	if err := os.MkdirAll(filepath.Join(dataDir, "accounts"), 0o700); err != nil {
+		return nil, fmt.Errorf("create accounts dir: %w", err)
 	}
 
 	masterKey := strings.TrimSpace(os.Getenv("MASTER_KEY"))
@@ -73,6 +80,7 @@ func Load() (*Config, error) {
 		MasterKey:             masterKey,
 		AuthUsername:          envOr("AUTH_USERNAME", "admin"),
 		AuthPassword:          envOr("AUTH_PASSWORD", "admin123"),
+		MaxMailDBMB:           maxMailDBMB,
 		SyncIntervalSeconds:   syncInterval,
 		GoogleClientID:        strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
 		GoogleClientSecret:    strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET")),

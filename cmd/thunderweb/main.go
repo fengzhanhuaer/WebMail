@@ -24,7 +24,7 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
-	store, err := db.Open(cfg.DataDir)
+	store, err := db.OpenWithShardLimit(cfg.DataDir, cfg.MaxMailDBMB*1024*1024)
 	if err != nil {
 		log.Fatalf("open database: %v", err)
 	}

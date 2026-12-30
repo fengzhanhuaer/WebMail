@@ -18,6 +18,8 @@ services:
       PUBLIC_URL: "${PUBLIC_URL:-http://localhost:8080}"
       # 加密主密钥（留空时会自动生成并持久化在 /data/.master_key）
       MASTER_KEY: "${MASTER_KEY:-}"
+      # 单个邮件分库最大容量（MB，默认 2048 = 2GB；达到上限自动切分创建 mail_0002.db 等新分库）
+      MAX_MAIL_DB_MB: "${MAX_MAIL_DB_MB:-2048}"
       SYNC_INTERVAL_SECONDS: "${SYNC_INTERVAL_SECONDS:-180}"
       # 可选：也可启动后在网页端「设置 -> OAuth 2.0 配置」中直接填写
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"

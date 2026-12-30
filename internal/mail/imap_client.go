@@ -187,8 +187,8 @@ func (s *ClientService) syncFolder(ctx context.Context, c *imapclient.Client, ac
 		return 0, err
 	}
 	if sel.NumMessages == 0 {
-		_ = s.Store.UpdateFolderSyncState(folder.ID, sel.UIDValidity, 0)
-		_ = s.Store.RefreshFolderCounts(folder.ID)
+		_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, sel.UIDValidity, 0)
+		_ = s.Store.RefreshFolderCounts(acc.ID, folder.ID)
 		return 0, nil
 	}
 
@@ -231,8 +231,8 @@ func (s *ClientService) syncFolder(ctx context.Context, c *imapclient.Client, ac
 	}
 
 	if len(uidsToFetch) == 0 {
-		_ = s.Store.UpdateFolderSyncState(folder.ID, sel.UIDValidity, lastUID)
-		_ = s.Store.RefreshFolderCounts(folder.ID)
+		_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, sel.UIDValidity, lastUID)
+		_ = s.Store.RefreshFolderCounts(acc.ID, folder.ID)
 		return 0, nil
 	}
 
@@ -253,6 +253,11 @@ func (s *ClientService) syncFolder(ctx context.Context, c *imapclient.Client, ac
 		BodySection: []*imap.FetchItemBodySection{bodySection},
 	})
 
+	attDir, err := s.Store.AccountAttachmentsDir(acc.ID)
+	if err != nil {
+		return 0, err
+	}
+
 	fetchedCount := 0
 	maxUID := lastUID
 
@@ -270,7 +275,7 @@ func (s *ClientService) syncFolder(ctx context.Context, c *imapclient.Client, ac
 			continue
 		}
 
-		detail, err := ParseRawMessage(rawBody, s.Store.DataDir, acc.ID, folder.ID, uint32(buf.UID))
+		detail, err := ParseRawMessage(rawBody, attDir, acc.ID, folder.ID, uint32(buf.UID))
 		if err != nil {
 			continue
 		}
@@ -296,8 +301,8 @@ func (s *ClientService) syncFolder(ctx context.Context, c *imapclient.Client, ac
 	}
 	_ = fetchCmd.Close()
 
-	_ = s.Store.UpdateFolderSyncState(folder.ID, sel.UIDValidity, maxUID)
-	_ = s.Store.RefreshFolderCounts(folder.ID)
+	_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, sel.UIDValidity, maxUID)
+	_ = s.Store.RefreshFolderCounts(acc.ID, folder.ID)
 	return fetchedCount, nil
 }
 

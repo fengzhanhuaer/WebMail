@@ -45,6 +45,7 @@ ENV PORT=8080 \
     DATA_DIR=/data \
     AUTH_USERNAME=admin \
     AUTH_PASSWORD=admin123 \
+    MAX_MAIL_DB_MB=2048 \
     PUBLIC_URL=http://localhost:8080 \
     SYNC_INTERVAL_SECONDS=180
 

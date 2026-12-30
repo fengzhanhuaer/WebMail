@@ -30,8 +30,9 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 
 type accountWithFolders struct {
 	*db.Account
-	Syncing bool         `json:"syncing"`
-	Folders []*db.Folder `json:"folders"`
+	Syncing bool           `json:"syncing"`
+	Folders []*db.Folder   `json:"folders"`
+	Shards  []db.ShardInfo `json:"shards"`
 }
 
 func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
@@ -56,10 +57,15 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 		if fs == nil {
 			fs = []*db.Folder{}
 		}
+		shards, _ := s.Store.ListAccountShards(a.ID)
+		if shards == nil {
+			shards = []db.ShardInfo{}
+		}
 		out = append(out, accountWithFolders{
 			Account: a,
 			Syncing: s.Syncer.IsSyncing(a.ID),
 			Folders: fs,
+			Shards:  shards,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": out})

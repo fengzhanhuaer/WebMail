@@ -10,7 +10,10 @@
   - **Gmail**：同时支持 **OAuth 2.0 (`XOAUTH2`)** 与 **Google 应用专用密码（App Password）**。
   - **QQ 邮箱 / Foxmail**：SSL/TLS 993/465 预设 + UTF-7 文件夹名自动解码 + 16 位授权码登录。
   - **网易 163 / 126 / yeah.net**：自动发送 **RFC 2971 IMAP `ID`** 握手指令（彻底解决 `Unsafe Login` 报错），内置 **GB18030 / GBK / Big5** 解码告别中文乱码，发信后自动追加至「已发送」文件夹。
-- **本地 SQLite 缓存 + FTS5 全文搜索 + 后台增量同步**：零 CGO 纯 Go SQLite（WAL 模式），中英文全文秒搜，SSE 实时推送同步状态与新邮件通知。
+- **主库 + 分账号独立分库存储（单库上限 2GB，天然易迁移）**：
+  - `master.db`：仅存系统登录账号密码、OAuth 配置与邮箱账号注册表。
+  - `accounts/<邮箱目录>/`：每个邮箱账号拥有独立目录（含 `meta.db`、自动分库的 `mail_0001.db` / `mail_0002.db`… 及相对路径存储的 `attachments/`），单邮件分库默认上限 **2 GB**（`MAX_MAIL_DB_MB=2048`），达到上限自动封存旧库并切分新库，单账号打包拷贝即可完整迁移。
+- **本地 SQLite 缓存 + FTS5 全文搜索 + 后台增量同步**：零 CGO 纯 Go SQLite（WAL 模式），跨账号/跨分库中英文全文秒搜，SSE 实时推送同步状态与新邮件通知。
 - **安全与隐私**：
   - 单用户主密码登录锁（bcrypt + HttpOnly 签名 Cookie）。
   - 所有邮箱授权码与 OAuth Refresh Token 均使用 **AES-256-GCM** 加密存储。
