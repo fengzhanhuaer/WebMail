@@ -27,6 +27,9 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
+> 若已推送至 GitHub，仓库内置的 GitHub Actions 会自动构建并发布 `linux/amd64` 与 `linux/arm64` 多架构镜像到 GHCR：
+> `ghcr.io/fengzhanhuaer/webmail:latest`（可在 `docker-compose.yml` 中取消注释 `image:` 直接拉取使用）。
+
 启动后访问 `http://localhost:8080`：
 1. 使用在 `docker-compose.yml`（或 `.env`）中设置的 `AUTH_USERNAME` / `AUTH_PASSWORD` 登录（默认账号 `admin`，默认密码 `admin123`）。
 2. 后续如修改了 `docker-compose.yml` 中的 `AUTH_USERNAME` / `AUTH_PASSWORD`，重启容器后会自动同步生效。

@@ -1,6 +1,9 @@
 services:
   thunderweb:
+    # 方式一：本地源码构建（默认）
     build: .
+    # 方式二：直接拉取 GitHub Actions 自动构建的 GHCR 多架构镜像（支持 amd64/arm64）
+    # image: ghcr.io/fengzhanhuaer/webmail:latest
     container_name: thunderweb
     restart: unless-stopped
     ports:
