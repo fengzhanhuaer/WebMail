@@ -1,6 +1,8 @@
 package mail
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -79,5 +81,46 @@ func TestParseRawMessageDecodesNonStrictRFC2047Addresses(t *testing.T) {
 	}
 	if detail.Subject != "测试标题" {
 		t.Fatalf("unexpected Subject: %q", detail.Subject)
+	}
+}
+
+func TestParseRawMessageSavesAttachmentsInPrefixBucket(t *testing.T) {
+	attDir := t.TempDir()
+	raw := strings.Join([]string{
+		"From: Alice <alice@example.com>",
+		"To: Bob <bob@example.com>",
+		"Subject: With Attachment",
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/mixed; boundary="mix1"`,
+		"",
+		"--mix1",
+		`Content-Type: text/plain; charset="utf-8"`,
+		"",
+		"See attached.",
+		"--mix1",
+		`Content-Type: text/plain; name="report.txt"`,
+		`Content-Disposition: attachment; filename="report.txt"`,
+		"",
+		"hello attachment payload",
+		"--mix1--",
+		"",
+	}, "\r\n")
+
+	detail, err := ParseRawMessage([]byte(raw), attDir, "acc-1", "folder-1", 7)
+	if err != nil {
+		t.Fatalf("ParseRawMessage failed: %v", err)
+	}
+	if len(detail.Attachments) != 1 {
+		t.Fatalf("expected 1 attachment, got %d", len(detail.Attachments))
+	}
+	att := detail.Attachments[0]
+	bucket := strings.ToLower(att.ID[:2])
+	expectedRel := "attachments/" + bucket + "/" + att.ID + "_report.txt"
+	if att.StoragePath != expectedRel {
+		t.Fatalf("expected bucketed storage path %q, got %q", expectedRel, att.StoragePath)
+	}
+	diskPath := filepath.Join(attDir, bucket, att.ID+"_report.txt")
+	if _, err := os.Stat(diskPath); err != nil {
+		t.Fatalf("expected attachment file at %s: %v", diskPath, err)
 	}
 }

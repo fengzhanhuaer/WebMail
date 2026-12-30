@@ -310,10 +310,12 @@ func cleanDecodedDisplayName(raw string) string {
 }
 
 func saveAttachmentFile(attDir, msgID, filename, contentType, cid string, isInline bool, data []byte) (db.Attachment, error) {
-	if err := os.MkdirAll(attDir, 0o700); err != nil {
+	attID := uuid.NewString()
+	bucket := strings.ToLower(attID[:2])
+	bucketDir := filepath.Join(attDir, bucket)
+	if err := os.MkdirAll(bucketDir, 0o700); err != nil {
 		return db.Attachment{}, err
 	}
-	attID := uuid.NewString()
 	safeName := sanitizeFilename(filename)
 	if safeName == "" {
 		safeName = "attachment.bin"
@@ -322,7 +324,7 @@ func saveAttachmentFile(attDir, msgID, filename, contentType, cid string, isInli
 		contentType = "application/octet-stream"
 	}
 	fileName := attID + "_" + safeName
-	diskPath := filepath.Join(attDir, fileName)
+	diskPath := filepath.Join(bucketDir, fileName)
 	if err := os.WriteFile(diskPath, data, 0o600); err != nil {
 		return db.Attachment{}, err
 	}
@@ -334,7 +336,7 @@ func saveAttachmentFile(attDir, msgID, filename, contentType, cid string, isInli
 		ContentID:   cid,
 		IsInline:    isInline,
 		SizeBytes:   int64(len(data)),
-		StoragePath: "attachments/" + fileName,
+		StoragePath: "attachments/" + bucket + "/" + fileName,
 	}, nil
 }
 
