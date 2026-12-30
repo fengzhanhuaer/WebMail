@@ -14,6 +14,7 @@ import (
 	"github.com/emersion/go-message/charset"
 	"github.com/google/uuid"
 
+	"webmail/internal/applog"
 	"webmail/internal/crypto"
 	"webmail/internal/db"
 	"webmail/internal/oauth"
@@ -123,8 +124,9 @@ func (s *ClientService) SyncAccount(ctx context.Context, acc *db.Account) (int, 
 		_ = c.Close()
 	}()
 
-	// 1. Discover & upsert folders
-	mailboxes, err := c.List("", "*", &imap.ListOptions{ReturnStatus: &imap.StatusOptions{NumMessages: true, NumUnseen: true}}).Collect()
+	// 1. Discover & upsert folders using standard RFC 3501 LIST "" "*"
+	// (Note: Exchange Online / Outlook rejects RFC 5819 LIST-STATUS RETURN options with BAD Command Argument Error. 12)
+	mailboxes, err := c.List("", "*", nil).Collect()
 	if err != nil {
 		_ = s.Store.UpdateAccountSyncStatus(acc.ID, nil, err.Error())
 		return 0, fmt.Errorf("列出文件夹失败: %w", err)
@@ -170,7 +172,8 @@ func (s *ClientService) SyncAccount(ctx context.Context, acc *db.Account) (int, 
 		}
 		n, err := s.syncFolder(ctx, c, acc, folder)
 		if err != nil {
-			// Don't abort entire account if one minor folder fails
+			// Don't abort entire account if one minor folder fails, but log it for visibility
+			applog.Warn("sync", fmt.Sprintf("跳过文件夹 %s (%s)", folder.RemoteName, acc.Email), err.Error())
 			continue
 		}
 		newCount += n
