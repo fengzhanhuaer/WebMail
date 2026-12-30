@@ -154,11 +154,13 @@ func (sy *Syncer) TriggerAccountSync(accountID string) bool {
 		}
 
 		sy.Broadcast(Event{Type: "sync_start", AccountID: acc.ID})
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
 
 		applog.Info("sync", fmt.Sprintf("开始同步邮箱 %s (%s)", acc.Email, acc.Provider))
-		n, err := sy.Client.SyncAccount(ctx, acc)
+		n, err := sy.Client.SyncAccount(ctx, acc, func(batchCount int) {
+			sy.Broadcast(Event{Type: "sync_progress", AccountID: acc.ID, NewCount: batchCount})
+		})
 		if err != nil {
 			applog.Error("sync", fmt.Sprintf("同步邮箱 %s 失败", acc.Email), err.Error())
 			sy.Broadcast(Event{Type: "sync_error", AccountID: acc.ID, Message: err.Error()})

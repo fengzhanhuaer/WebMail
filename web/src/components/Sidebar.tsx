@@ -42,13 +42,21 @@ interface SidebarProps {
   onLogout: () => void;
 }
 
-const UNIFIED_ITEMS = [
-  { view: 'unified:inbox', label: '统一收件箱', icon: Inbox, countKey: 'inboxUnread' as const, accent: true },
-  { view: 'unified:starred', label: '星标邮件', icon: Star, countKey: 'starredTotal' as const },
-  { view: 'unified:sent', label: '已发送', icon: Send, countKey: 'sentTotal' as const },
-  { view: 'unified:drafts', label: '草稿箱', icon: FileText, countKey: 'draftsTotal' as const },
-  { view: 'unified:junk', label: '垃圾邮件', icon: ShieldAlert, countKey: 'junkTotal' as const },
-  { view: 'unified:trash', label: '已删除', icon: Trash2, countKey: 'trashTotal' as const },
+type UnifiedCountKey = keyof UnifiedCounts;
+
+const UNIFIED_ITEMS: Array<{
+  view: string;
+  label: string;
+  icon: React.ComponentType<{ size?: number; className?: string }>;
+  countKey?: UnifiedCountKey;
+  accent?: boolean;
+}> = [
+  { view: 'unified:inbox', label: '统一收件箱', icon: Inbox, countKey: 'inboxUnread', accent: true },
+  { view: 'unified:starred', label: '星标邮件', icon: Star },
+  { view: 'unified:sent', label: '已发送', icon: Send },
+  { view: 'unified:drafts', label: '草稿箱', icon: FileText, countKey: 'draftsTotal' },
+  { view: 'unified:junk', label: '垃圾邮件', icon: ShieldAlert, countKey: 'junkUnread' },
+  { view: 'unified:trash', label: '已删除', icon: Trash2 },
 ];
 
 function folderIcon(role: Folder['role']) {
@@ -147,7 +155,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {UNIFIED_ITEMS.map((item) => {
               const Icon = item.icon;
               const isActive = selection.kind === 'unified' && selection.view === item.view;
-              const count = unified[item.countKey] || 0;
+              const count = item.countKey ? unified[item.countKey] || 0 : 0;
               return (
                 <button
                   key={item.view}

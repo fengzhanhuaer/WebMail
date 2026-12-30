@@ -20,7 +20,7 @@ import (
 	"webmail/internal/oauth"
 )
 
-const initialSyncBatchSize = 50
+const syncFetchChunkSize = 50
 
 // ClientService wraps IMAP & SMTP operations using the shared store, vault, and OAuth manager.
 type ClientService struct {
@@ -112,8 +112,9 @@ func (s *ClientService) TestConnection(ctx context.Context, acc *db.Account) err
 	return nil
 }
 
-// SyncAccount syncs folder list and recent/new messages for a single account.
-func (s *ClientService) SyncAccount(ctx context.Context, acc *db.Account) (int, error) {
+// SyncAccount syncs folder list and all missing historical/new messages for a single account.
+// If onProgress is non-nil, it is invoked after each fetched batch so the UI updates live.
+func (s *ClientService) SyncAccount(ctx context.Context, acc *db.Account, onProgress func(fetched int)) (int, error) {
 	c, err := s.ConnectIMAP(ctx, acc)
 	if err != nil {
 		_ = s.Store.UpdateAccountSyncStatus(acc.ID, nil, err.Error())
@@ -170,7 +171,7 @@ func (s *ClientService) SyncAccount(ctx context.Context, acc *db.Account) (int, 
 		if folder.Role == "all" {
 			continue
 		}
-		n, err := s.syncFolder(ctx, c, acc, folder)
+		n, err := s.syncFolder(ctx, c, acc, folder, onProgress)
 		if err != nil {
 			// Don't abort entire account if one minor folder fails, but log it for visibility
 			applog.Warn("sync", fmt.Sprintf("跳过文件夹 %s (%s)", folder.RemoteName, acc.Email), err.Error())
@@ -184,42 +185,68 @@ func (s *ClientService) SyncAccount(ctx context.Context, acc *db.Account) (int, 
 	return newCount, nil
 }
 
-func (s *ClientService) syncFolder(ctx context.Context, c *imapclient.Client, acc *db.Account, folder *db.Folder) (int, error) {
+func (s *ClientService) syncFolder(
+	ctx context.Context,
+	c *imapclient.Client,
+	acc *db.Account,
+	folder *db.Folder,
+	onProgress func(fetched int),
+) (int, error) {
 	sel, err := c.Select(folder.RemoteName, &imap.SelectOptions{ReadOnly: true}).Wait()
 	if err != nil {
 		return 0, err
 	}
 	if sel.NumMessages == 0 {
-		_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, sel.UIDValidity, 0)
+		_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, sel.UIDValidity, 0, true)
 		_ = s.Store.RefreshFolderCounts(acc.ID, folder.ID)
 		return 0, nil
 	}
 
 	lastUID := folder.LastUID
+	historySynced := folder.HistorySynced
 	if folder.UIDValidity != 0 && folder.UIDValidity != sel.UIDValidity {
 		lastUID = 0
+		historySynced = false
 	}
 
-	// Search all UIDs or UIDs > lastUID
 	var uidsToFetch []imap.UID
-	if lastUID == 0 {
-		// Fetch latest initialSyncBatchSize messages by sequence number
-		startSeq := uint32(1)
-		if sel.NumMessages > initialSyncBatchSize {
-			startSeq = sel.NumMessages - initialSyncBatchSize + 1
-		}
-		var seqSet imap.SeqSet
-		seqSet.AddRange(startSeq, sel.NumMessages)
-		msgs, err := c.Fetch(seqSet, &imap.FetchOptions{UID: true}).Collect()
+	maxUID := lastUID
+
+	if !historySynced {
+		// Full history backfill mode: discover all server UIDs and download every missing email
+		// newest-first in chunks so the user immediately sees recent mail while history backfills.
+		allServerUIDs, err := s.listAllFolderUIDs(c, sel.NumMessages)
 		if err != nil {
 			return 0, err
 		}
-		for _, m := range msgs {
-			if m.UID != 0 {
-				uidsToFetch = append(uidsToFetch, m.UID)
+		existingUIDs, err := s.Store.ListFolderUIDs(acc.ID, folder.ID)
+		if err != nil {
+			return 0, err
+		}
+		for _, uid := range allServerUIDs {
+			u := uint32(uid)
+			if u == 0 {
+				continue
+			}
+			if u > maxUID {
+				maxUID = u
+			}
+			if _, exists := existingUIDs[u]; !exists {
+				uidsToFetch = append(uidsToFetch, uid)
 			}
 		}
+		// Sort descending so newest messages are downloaded and displayed first
+		slices.SortFunc(uidsToFetch, func(a, b imap.UID) int {
+			if a > b {
+				return -1
+			}
+			if a < b {
+				return 1
+			}
+			return 0
+		})
 	} else {
+		// Incremental mode: only fetch messages newer than lastUID
 		var uidRange imap.UIDSet
 		uidRange.AddRange(imap.UID(lastUID+1), 0) // 0 means * (max UID)
 		searchData, err := c.UIDSearch(&imap.SearchCriteria{UID: []imap.UIDSet{uidRange}}, nil).Wait()
@@ -227,25 +254,112 @@ func (s *ClientService) syncFolder(ctx context.Context, c *imapclient.Client, ac
 			return 0, err
 		}
 		for _, uid := range searchData.AllUIDs() {
-			if uint32(uid) > lastUID {
+			u := uint32(uid)
+			if u > lastUID {
 				uidsToFetch = append(uidsToFetch, uid)
+				if u > maxUID {
+					maxUID = u
+				}
 			}
 		}
+		slices.SortFunc(uidsToFetch, func(a, b imap.UID) int {
+			if a > b {
+				return -1
+			}
+			if a < b {
+				return 1
+			}
+			return 0
+		})
 	}
 
 	if len(uidsToFetch) == 0 {
-		_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, sel.UIDValidity, lastUID)
+		_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, sel.UIDValidity, maxUID, true)
 		_ = s.Store.RefreshFolderCounts(acc.ID, folder.ID)
 		return 0, nil
 	}
 
-	// Cap batch if a folder suddenly has hundreds of unseen messages
-	if len(uidsToFetch) > 80 {
-		uidsToFetch = uidsToFetch[len(uidsToFetch)-80:]
+	attDir, err := s.Store.AccountAttachmentsDir(acc.ID)
+	if err != nil {
+		return 0, err
 	}
 
+	if !historySynced && len(uidsToFetch) > syncFetchChunkSize {
+		applog.Info("sync", fmt.Sprintf("开始全量回填文件夹 %s (%s)，待下载 %d 封历史邮件", folder.DisplayName, acc.Email, len(uidsToFetch)))
+	}
+
+	fetchedCount := 0
+	completedAll := true
+	seenMaxUID := lastUID
+
+	for start := 0; start < len(uidsToFetch); start += syncFetchChunkSize {
+		if ctx.Err() != nil {
+			completedAll = false
+			break
+		}
+		end := start + syncFetchChunkSize
+		if end > len(uidsToFetch) {
+			end = len(uidsToFetch)
+		}
+		chunk := uidsToFetch[start:end]
+		chunkFetched, chunkMaxUID, err := s.fetchUIDChunk(c, acc, folder, attDir, chunk)
+		if err != nil {
+			completedAll = false
+			// Save partial progress so the next sync resumes cleanly without re-downloading
+			_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, sel.UIDValidity, seenMaxUID, false)
+			_ = s.Store.RefreshFolderCounts(acc.ID, folder.ID)
+			return fetchedCount, err
+		}
+		fetchedCount += chunkFetched
+		if chunkMaxUID > seenMaxUID {
+			seenMaxUID = chunkMaxUID
+		}
+
+		_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, sel.UIDValidity, seenMaxUID, false)
+		_ = s.Store.RefreshFolderCounts(acc.ID, folder.ID)
+		if onProgress != nil && chunkFetched > 0 {
+			onProgress(chunkFetched)
+		}
+	}
+
+	finalMaxUID := seenMaxUID
+	if completedAll && maxUID > finalMaxUID {
+		finalMaxUID = maxUID
+	}
+	_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, sel.UIDValidity, finalMaxUID, completedAll)
+	_ = s.Store.RefreshFolderCounts(acc.ID, folder.ID)
+	return fetchedCount, nil
+}
+
+func (s *ClientService) listAllFolderUIDs(c *imapclient.Client, numMessages uint32) ([]imap.UID, error) {
+	if searchData, err := c.UIDSearch(&imap.SearchCriteria{}, nil).Wait(); err == nil {
+		return searchData.AllUIDs(), nil
+	}
+	// Fallback to sequence-number UID fetch if server rejects UID SEARCH ALL
+	var seqSet imap.SeqSet
+	seqSet.AddRange(1, numMessages)
+	msgs, err := c.Fetch(seqSet, &imap.FetchOptions{UID: true}).Collect()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]imap.UID, 0, len(msgs))
+	for _, m := range msgs {
+		if m.UID != 0 {
+			out = append(out, m.UID)
+		}
+	}
+	return out, nil
+}
+
+func (s *ClientService) fetchUIDChunk(
+	c *imapclient.Client,
+	acc *db.Account,
+	folder *db.Folder,
+	attDir string,
+	uids []imap.UID,
+) (int, uint32, error) {
 	var fetchUIDSet imap.UIDSet
-	for _, uid := range uidsToFetch {
+	for _, uid := range uids {
 		fetchUIDSet.AddNum(uid)
 	}
 
@@ -256,13 +370,8 @@ func (s *ClientService) syncFolder(ctx context.Context, c *imapclient.Client, ac
 		BodySection: []*imap.FetchItemBodySection{bodySection},
 	})
 
-	attDir, err := s.Store.AccountAttachmentsDir(acc.ID)
-	if err != nil {
-		return 0, err
-	}
-
 	fetchedCount := 0
-	maxUID := lastUID
+	var maxUID uint32
 
 	for {
 		msg := fetchCmd.Next()
@@ -302,11 +411,10 @@ func (s *ClientService) syncFolder(ctx context.Context, c *imapclient.Client, ac
 			}
 		}
 	}
-	_ = fetchCmd.Close()
-
-	_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, sel.UIDValidity, maxUID)
-	_ = s.Store.RefreshFolderCounts(acc.ID, folder.ID)
-	return fetchedCount, nil
+	if err := fetchCmd.Close(); err != nil {
+		return fetchedCount, maxUID, err
+	}
+	return fetchedCount, maxUID, nil
 }
 
 // SetRemoteFlags syncs \Seen or \Flagged changes back to the IMAP server.

@@ -28,6 +28,7 @@ const EMPTY_UNIFIED: UnifiedCounts = {
   draftsTotal: 0,
   trashTotal: 0,
   junkTotal: 0,
+  junkUnread: 0,
 };
 
 export default function App() {
@@ -182,6 +183,9 @@ export default function App() {
           setAccounts((prev) =>
             prev.map((a) => (a.id === data.accountId ? { ...a, syncing: true } : a))
           );
+        } else if (data.type === 'sync_progress') {
+          refreshAccountsAndCounts();
+          loadMessages(0, false);
         } else if (data.type === 'sync_complete') {
           refreshAccountsAndCounts();
           loadMessages(0, false);

@@ -1,15 +1,29 @@
-// Email HTML sanitization using native Sanitizer API when available,
-// with code-split DOMPurify fallback per Modern Web Guidance.
+// Email HTML sanitization for untrusted email bodies rendered inside a strictly
+// sandboxed iframe (without allow-scripts or allow-same-origin).
+// Uses code-split DOMPurify with KEEP_CONTENT: true rather than the default
+// Document.parseHTML() allowlist, because real-world emails (Outlook/Word/QQ/163/
+// Resilio) frequently wrap bodies in <center>, <font>, or legacy tags whose text
+// content gets completely deleted by the default Sanitizer API allowlist.
 
-let domPurifyPromise: Promise<typeof import('dompurify').default> | null = null;
+let domPurifyPromise: Promise<{ sanitize: (dirty: string, cfg?: Record<string, unknown>) => string }> | null = null;
 
 function loadDOMPurify() {
-  domPurifyPromise ??= import('dompurify').then((mod) => mod.default ?? (mod as any));
+  domPurifyPromise ??= import('dompurify').then((mod) => {
+    const candidate = (mod.default ?? mod) as any;
+    if (typeof candidate?.sanitize === 'function') {
+      return candidate;
+    }
+    if (typeof candidate === 'function' && typeof window !== 'undefined') {
+      return candidate(window);
+    }
+    throw new Error('DOMPurify unavailable');
+  });
   return domPurifyPromise;
 }
 
 const REMOTE_IMG_PATTERN = /<img\b[^>]*\bsrc\s*=\s*["']?https?:\/\//i;
 const REMOTE_CSS_URL_PATTERN = /url\(\s*["']?https?:\/\//i;
+const CSS_IMPORT_PATTERN = /@import\s+[^;]+;?/gi;
 
 export function hasRemoteImages(html: string): boolean {
   if (!html) return false;
@@ -17,27 +31,41 @@ export function hasRemoteImages(html: string): boolean {
 }
 
 /**
+ * Checks whether sanitized HTML has any visible text or media elements.
+ * If an email's HTML part sanitizes to empty/invisible markup, the caller
+ * should fall back to rendering the plain-text body instead of a blank pane.
+ */
+export function hasVisibleHTMLContent(html: string): boolean {
+  if (!html || !html.trim()) return false;
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const clone = template.content.cloneNode(true) as DocumentFragment;
+  clone.querySelectorAll('style, title, head, script, noscript').forEach((el) => el.remove());
+  if ((clone.textContent || '').trim().length > 0) {
+    return true;
+  }
+  return clone.querySelector('img, svg, hr, table, video, audio') !== null;
+}
+
+/**
  * Sanitizes untrusted email HTML for safe rendering inside a sandboxed iframe.
- * Optionally strips external http(s) image URLs until the user clicks "Load remote images".
+ * Preserves legacy email formatting (<center>, <font>, inline styles, <style>)
+ * while stripping executable content and optionally blocking external http(s) images.
  */
 export async function sanitizeEmailHTML(rawHtml: string, allowRemoteImages: boolean): Promise<string> {
-  if (!rawHtml) return '';
+  if (!rawHtml || !rawHtml.trim()) return '';
 
-  let cleaned: string;
-
-  // Prefer native Document.parseHTML when available (strips scripts, event handlers, etc.)
-  if (typeof Document !== 'undefined' && 'parseHTML' in Document) {
-    const parsed = (Document as any).parseHTML(rawHtml) as Document;
-    cleaned = parsed.body?.innerHTML ?? '';
-  } else {
-    const DOMPurify = await loadDOMPurify();
-    cleaned = DOMPurify.sanitize(rawHtml, {
-      USE_PROFILES: { html: true },
-      FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'meta', 'base'],
-      FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'srcdoc'],
-      ALLOW_DATA_ATTR: false,
-    });
-  }
+  const DOMPurify = await loadDOMPurify();
+  const cleaned = DOMPurify.sanitize(rawHtml, {
+    USE_PROFILES: { html: true },
+    FORCE_BODY: true,
+    KEEP_CONTENT: true,
+    ADD_TAGS: ['style', 'center', 'font', 'big', 'tt'],
+    ADD_ATTR: ['target', 'bgcolor', 'color', 'face', 'size', 'align', 'valign', 'cellpadding', 'cellspacing', 'border', 'width', 'height'],
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'select', 'meta', 'base', 'link', 'applet'],
+    FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur', 'srcdoc', 'formaction'],
+    ALLOW_DATA_ATTR: false,
+  });
 
   // Parse sanitized fragment in an inert DOM to enforce link targets and optional remote-image blocking
   const template = document.createElement('template');
@@ -46,6 +74,14 @@ export async function sanitizeEmailHTML(rawHtml: string, allowRemoteImages: bool
   template.content.querySelectorAll('a').forEach((a) => {
     a.setAttribute('target', '_blank');
     a.setAttribute('rel', 'noopener noreferrer nofollow');
+  });
+
+  template.content.querySelectorAll('style').forEach((styleEl) => {
+    let css = (styleEl.textContent || '').replace(CSS_IMPORT_PATTERN, '');
+    if (!allowRemoteImages && REMOTE_CSS_URL_PATTERN.test(css)) {
+      css = css.replace(/url\(\s*["']?https?:\/\/[^)]+\)/gi, 'none');
+    }
+    styleEl.textContent = css;
   });
 
   if (!allowRemoteImages) {

@@ -12,10 +12,11 @@ type Folder struct {
 	RemoteName  string `json:"remoteName"`
 	DisplayName string `json:"displayName"`
 	Role        string `json:"role"` // inbox, sent, drafts, trash, junk, archive, all, custom
-	Delimiter   string `json:"delimiter"`
-	UIDValidity uint32 `json:"uidValidity"`
-	LastUID     uint32 `json:"lastUid"`
-	TotalCount  int    `json:"totalCount"`
+	Delimiter     string `json:"delimiter"`
+	UIDValidity   uint32 `json:"uidValidity"`
+	LastUID       uint32 `json:"lastUid"`
+	HistorySynced bool   `json:"historySynced"`
+	TotalCount    int    `json:"totalCount"`
 	UnreadCount int    `json:"unreadCount"`
 	SortOrder   int    `json:"sortOrder"`
 }
@@ -47,10 +48,10 @@ func (s *Store) UpsertFolder(f *Folder) (*Folder, error) {
 	}
 
 	_, err = p.metaDB.Exec(`
-		INSERT INTO folders (id, account_id, remote_name, display_name, role, delimiter, uid_validity, last_uid, total_count, unread_count, sort_order)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO folders (id, account_id, remote_name, display_name, role, delimiter, uid_validity, last_uid, history_synced, total_count, unread_count, sort_order)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.ID, f.AccountID, f.RemoteName, f.DisplayName, f.Role, f.Delimiter,
-		f.UIDValidity, f.LastUID, f.TotalCount, f.UnreadCount, f.SortOrder,
+		f.UIDValidity, f.LastUID, boolToInt(f.HistorySynced), f.TotalCount, f.UnreadCount, f.SortOrder,
 	)
 	if err != nil {
 		return nil, err
@@ -81,13 +82,15 @@ func (s *Store) GetFolderInAccount(accountID, folderID string) (*Folder, error) 
 		return nil, err
 	}
 	row := p.metaDB.QueryRow(`
-		SELECT id, account_id, remote_name, display_name, role, delimiter, uid_validity, last_uid, total_count, unread_count, sort_order
+		SELECT id, account_id, remote_name, display_name, role, delimiter, uid_validity, last_uid, history_synced, total_count, unread_count, sort_order
 		FROM folders WHERE id = ?`, folderID)
 	var f Folder
-	err = row.Scan(&f.ID, &f.AccountID, &f.RemoteName, &f.DisplayName, &f.Role, &f.Delimiter, &f.UIDValidity, &f.LastUID, &f.TotalCount, &f.UnreadCount, &f.SortOrder)
+	var histSynced int
+	err = row.Scan(&f.ID, &f.AccountID, &f.RemoteName, &f.DisplayName, &f.Role, &f.Delimiter, &f.UIDValidity, &f.LastUID, &histSynced, &f.TotalCount, &f.UnreadCount, &f.SortOrder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
+	f.HistorySynced = histSynced != 0
 	return &f, err
 }
 
@@ -97,13 +100,15 @@ func (s *Store) GetFolderByRemoteName(accountID, remoteName string) (*Folder, er
 		return nil, err
 	}
 	row := p.metaDB.QueryRow(`
-		SELECT id, account_id, remote_name, display_name, role, delimiter, uid_validity, last_uid, total_count, unread_count, sort_order
+		SELECT id, account_id, remote_name, display_name, role, delimiter, uid_validity, last_uid, history_synced, total_count, unread_count, sort_order
 		FROM folders WHERE account_id = ? AND remote_name = ?`, accountID, remoteName)
 	var f Folder
-	err = row.Scan(&f.ID, &f.AccountID, &f.RemoteName, &f.DisplayName, &f.Role, &f.Delimiter, &f.UIDValidity, &f.LastUID, &f.TotalCount, &f.UnreadCount, &f.SortOrder)
+	var histSynced int
+	err = row.Scan(&f.ID, &f.AccountID, &f.RemoteName, &f.DisplayName, &f.Role, &f.Delimiter, &f.UIDValidity, &f.LastUID, &histSynced, &f.TotalCount, &f.UnreadCount, &f.SortOrder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
+	f.HistorySynced = histSynced != 0
 	return &f, err
 }
 
@@ -113,13 +118,15 @@ func (s *Store) GetFolderByRole(accountID, role string) (*Folder, error) {
 		return nil, err
 	}
 	row := p.metaDB.QueryRow(`
-		SELECT id, account_id, remote_name, display_name, role, delimiter, uid_validity, last_uid, total_count, unread_count, sort_order
+		SELECT id, account_id, remote_name, display_name, role, delimiter, uid_validity, last_uid, history_synced, total_count, unread_count, sort_order
 		FROM folders WHERE account_id = ? AND role = ? ORDER BY sort_order ASC LIMIT 1`, accountID, role)
 	var f Folder
-	err = row.Scan(&f.ID, &f.AccountID, &f.RemoteName, &f.DisplayName, &f.Role, &f.Delimiter, &f.UIDValidity, &f.LastUID, &f.TotalCount, &f.UnreadCount, &f.SortOrder)
+	var histSynced int
+	err = row.Scan(&f.ID, &f.AccountID, &f.RemoteName, &f.DisplayName, &f.Role, &f.Delimiter, &f.UIDValidity, &f.LastUID, &histSynced, &f.TotalCount, &f.UnreadCount, &f.SortOrder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
+	f.HistorySynced = histSynced != 0
 	return &f, err
 }
 
@@ -148,7 +155,7 @@ func (s *Store) listFoldersInAccount(accountID string) ([]*Folder, error) {
 		return nil, err
 	}
 	rows, err := p.metaDB.Query(`
-		SELECT id, account_id, remote_name, display_name, role, delimiter, uid_validity, last_uid, total_count, unread_count, sort_order
+		SELECT id, account_id, remote_name, display_name, role, delimiter, uid_validity, last_uid, history_synced, total_count, unread_count, sort_order
 		FROM folders ORDER BY sort_order ASC, display_name ASC`)
 	if err != nil {
 		return nil, err
@@ -158,20 +165,25 @@ func (s *Store) listFoldersInAccount(accountID string) ([]*Folder, error) {
 	var out []*Folder
 	for rows.Next() {
 		var f Folder
-		if err := rows.Scan(&f.ID, &f.AccountID, &f.RemoteName, &f.DisplayName, &f.Role, &f.Delimiter, &f.UIDValidity, &f.LastUID, &f.TotalCount, &f.UnreadCount, &f.SortOrder); err != nil {
+		var histSynced int
+		if err := rows.Scan(&f.ID, &f.AccountID, &f.RemoteName, &f.DisplayName, &f.Role, &f.Delimiter, &f.UIDValidity, &f.LastUID, &histSynced, &f.TotalCount, &f.UnreadCount, &f.SortOrder); err != nil {
 			return nil, err
 		}
+		f.HistorySynced = histSynced != 0
 		out = append(out, &f)
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) UpdateFolderSyncState(accountID, folderID string, uidValidity, lastUID uint32) error {
+func (s *Store) UpdateFolderSyncState(accountID, folderID string, uidValidity, lastUID uint32, historySynced bool) error {
 	p, err := s.getAccountPool(accountID)
 	if err != nil {
 		return err
 	}
-	_, err = p.metaDB.Exec(`UPDATE folders SET uid_validity = ?, last_uid = ? WHERE id = ?`, uidValidity, lastUID, folderID)
+	_, err = p.metaDB.Exec(
+		`UPDATE folders SET uid_validity = ?, last_uid = ?, history_synced = ? WHERE id = ?`,
+		uidValidity, lastUID, boolToInt(historySynced), folderID,
+	)
 	return err
 }
 
@@ -202,6 +214,7 @@ type UnifiedCounts struct {
 	DraftsTotal  int `json:"draftsTotal"`
 	TrashTotal   int `json:"trashTotal"`
 	JunkTotal    int `json:"junkTotal"`
+	JunkUnread   int `json:"junkUnread"`
 }
 
 func (s *Store) GetUnifiedCounts() (*UnifiedCounts, error) {
@@ -215,13 +228,13 @@ func (s *Store) GetUnifiedCounts() (*UnifiedCounts, error) {
 		if err != nil {
 			continue
 		}
-		var inU, inT, sentT, imapDr, locDr, trashT, junkT int
+		var inU, inT, sentT, imapDr, locDr, trashT, junkT, junkU int
 		_ = p.metaDB.QueryRow(`SELECT COALESCE(SUM(unread_count),0), COALESCE(SUM(total_count),0) FROM folders WHERE role = 'inbox'`).Scan(&inU, &inT)
 		_ = p.metaDB.QueryRow(`SELECT COALESCE(SUM(total_count),0) FROM folders WHERE role = 'sent'`).Scan(&sentT)
 		_ = p.metaDB.QueryRow(`SELECT COALESCE(SUM(total_count),0) FROM folders WHERE role = 'drafts'`).Scan(&imapDr)
 		_ = p.metaDB.QueryRow(`SELECT COUNT(*) FROM drafts`).Scan(&locDr)
 		_ = p.metaDB.QueryRow(`SELECT COALESCE(SUM(total_count),0) FROM folders WHERE role = 'trash'`).Scan(&trashT)
-		_ = p.metaDB.QueryRow(`SELECT COALESCE(SUM(total_count),0) FROM folders WHERE role = 'junk'`).Scan(&junkT)
+		_ = p.metaDB.QueryRow(`SELECT COALESCE(SUM(unread_count),0), COALESCE(SUM(total_count),0) FROM folders WHERE role = 'junk'`).Scan(&junkU, &junkT)
 
 		starT := 0
 		for _, sdb := range handles {
@@ -237,6 +250,7 @@ func (s *Store) GetUnifiedCounts() (*UnifiedCounts, error) {
 		c.DraftsTotal += imapDr + locDr
 		c.TrashTotal += trashT
 		c.JunkTotal += junkT
+		c.JunkUnread += junkU
 	}
 	return &c, nil
 }

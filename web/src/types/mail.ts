@@ -63,6 +63,7 @@ export interface UnifiedCounts {
   draftsTotal: number;
   trashTotal: number;
   junkTotal: number;
+  junkUnread: number;
 }
 
 export interface Address {

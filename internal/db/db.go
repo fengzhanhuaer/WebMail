@@ -188,6 +188,7 @@ CREATE TABLE IF NOT EXISTS folders (
 	delimiter TEXT NOT NULL DEFAULT '/',
 	uid_validity INTEGER NOT NULL DEFAULT 0,
 	last_uid INTEGER NOT NULL DEFAULT 0,
+	history_synced INTEGER NOT NULL DEFAULT 0,
 	total_count INTEGER NOT NULL DEFAULT 0,
 	unread_count INTEGER NOT NULL DEFAULT 0,
 	sort_order INTEGER NOT NULL DEFAULT 100,
@@ -213,6 +214,8 @@ CREATE TABLE IF NOT EXISTS drafts (
 	if _, err := mdb.Exec(schema); err != nil {
 		return err
 	}
+	// Idempotent schema upgrade for existing per-account meta.db files
+	_, _ = mdb.Exec(`ALTER TABLE folders ADD COLUMN history_synced INTEGER NOT NULL DEFAULT 0`)
 	if acc != nil {
 		_, _ = mdb.Exec(
 			`INSERT OR REPLACE INTO account_meta(key, value) VALUES ('account_id', ?), ('email', ?), ('provider', ?)`,

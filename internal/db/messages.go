@@ -97,6 +97,29 @@ type MessageQuery struct {
 	Offset    int
 }
 
+// ListFolderUIDs returns the set of all message UIDs already stored across all shards for a folder.
+func (s *Store) ListFolderUIDs(accountID, folderID string) (map[uint32]struct{}, error) {
+	_, handles, _, err := s.allShardHandles(accountID)
+	if err != nil {
+		return nil, err
+	}
+	uids := make(map[uint32]struct{})
+	for _, sdb := range handles {
+		rows, err := sdb.Query(`SELECT uid FROM messages WHERE folder_id = ?`, folderID)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var uid uint32
+			if err := rows.Scan(&uid); err == nil {
+				uids[uid] = struct{}{}
+			}
+		}
+		_ = rows.Close()
+	}
+	return uids, nil
+}
+
 func (s *Store) UpsertMessage(m *MessageDetail) error {
 	// 1. Check if (folder_id, uid) already exists in any existing shard (newest first)
 	_, existingShards, _, err := s.allShardHandles(m.AccountID)

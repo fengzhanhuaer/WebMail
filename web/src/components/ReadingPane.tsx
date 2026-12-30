@@ -19,7 +19,12 @@ import {
 } from 'lucide-react';
 import type { Account, MessageDetail } from '../types/mail';
 import { formatAddress, formatBytes, formatFullDate, getInitials, providerLabel } from '../lib/format';
-import { buildEmailIframeSrcDoc, hasRemoteImages, sanitizeEmailHTML } from '../lib/sanitize';
+import {
+  buildEmailIframeSrcDoc,
+  hasRemoteImages,
+  hasVisibleHTMLContent,
+  sanitizeEmailHTML,
+} from '../lib/sanitize';
 
 interface ReadingPaneProps {
   message: MessageDetail | null;
@@ -52,7 +57,11 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 }) => {
   const [allowRemoteImages, setAllowRemoteImages] = useState(false);
   const [plainMode, setPlainMode] = useState(false);
-  const [sanitizedSrcDoc, setSanitizedSrcDoc] = useState('');
+  const [htmlRenderState, setHtmlRenderState] = useState<{
+    messageId: string;
+    srcDoc: string;
+    fallbackToPlain: boolean;
+  }>({ messageId: '', srcDoc: '', fallbackToPlain: false });
   const [moveOpen, setMoveOpen] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
@@ -68,19 +77,32 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 
   useEffect(() => {
     let active = true;
+    const msgId = message?.id || '';
     if (!message?.bodyHtml || plainMode) {
-      setSanitizedSrcDoc('');
+      setHtmlRenderState({ messageId: msgId, srcDoc: '', fallbackToPlain: false });
       return;
     }
-    sanitizeEmailHTML(message.bodyHtml, allowRemoteImages).then((clean) => {
-      if (active) {
-        setSanitizedSrcDoc(buildEmailIframeSrcDoc(clean, darkMode));
-      }
-    });
+    sanitizeEmailHTML(message.bodyHtml, allowRemoteImages)
+      .then((clean) => {
+        if (!active) return;
+        if (!hasVisibleHTMLContent(clean)) {
+          setHtmlRenderState({ messageId: msgId, srcDoc: '', fallbackToPlain: true });
+          return;
+        }
+        setHtmlRenderState({
+          messageId: msgId,
+          srcDoc: buildEmailIframeSrcDoc(clean, darkMode),
+          fallbackToPlain: false,
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setHtmlRenderState({ messageId: msgId, srcDoc: '', fallbackToPlain: true });
+      });
     return () => {
       active = false;
     };
-  }, [message?.bodyHtml, allowRemoteImages, plainMode, darkMode]);
+  }, [message?.id, message?.bodyHtml, allowRemoteImages, plainMode, darkMode]);
 
   const accountFolders = useMemo(() => {
     if (!message) return [];
@@ -354,22 +376,31 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 
       {/* Email Body Container */}
       <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-        {message.bodyHtml && !plainMode ? (
-          <iframe
-            ref={iframeRef}
-            title="邮件正文"
-            sandbox="allow-popups allow-popups-to-escape-sandbox"
-            srcDoc={sanitizedSrcDoc}
-            className="w-full h-full border-0 px-5 pt-3"
-            style={{ background: 'var(--bg-surface)' }}
-          />
+        {message.bodyHtml &&
+        !plainMode &&
+        !(htmlRenderState.messageId === message.id && htmlRenderState.fallbackToPlain) ? (
+          htmlRenderState.messageId === message.id && htmlRenderState.srcDoc ? (
+            <iframe
+              key={`${message.id}-${allowRemoteImages ? 'img' : 'noimg'}-${darkMode ? 'dark' : 'light'}`}
+              ref={iframeRef}
+              title="邮件正文"
+              sandbox="allow-popups allow-popups-to-escape-sandbox"
+              srcDoc={htmlRenderState.srcDoc}
+              className="w-full flex-1 min-h-0 border-0 px-5 pt-3"
+              style={{ background: 'var(--bg-surface)' }}
+            />
+          ) : (
+            <div className="flex-1 flex items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
+              正在渲染邮件正文…
+            </div>
+          )
         ) : (
           <div className="flex-1 overflow-y-auto px-6 py-4">
             <pre
               className="whitespace-pre-wrap font-sans text-sm leading-relaxed"
               style={{ color: 'var(--text-primary)' }}
             >
-              {message.bodyText || '（此邮件没有正文内容）'}
+              {message.bodyText || message.snippet || '（此邮件没有正文内容）'}
             </pre>
           </div>
         )}

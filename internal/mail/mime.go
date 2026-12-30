@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emersion/go-message"
 	"github.com/emersion/go-message/charset"
 	"github.com/emersion/go-message/mail"
 	"github.com/google/uuid"
@@ -29,32 +30,47 @@ import (
 func init() {
 	// Register Chinese, Japanese, Korean, and Windows charsets so QQ/163/legacy emails never garble.
 	charsets := map[string]encoding.Encoding{
-		"gb18030":      simplifiedchinese.GB18030,
-		"gbk":          simplifiedchinese.GBK,
-		"gb2312":       simplifiedchinese.GB18030, // GB18030 is a strict superset of GB2312/GBK
-		"gb_2312":      simplifiedchinese.GB18030,
-		"gb_2312-80":   simplifiedchinese.GB18030,
-		"csgb2312":     simplifiedchinese.GB18030,
-		"hz-gb-2312":   simplifiedchinese.HZGB2312,
-		"big5":         traditionalchinese.Big5,
-		"big5-hkscs":   traditionalchinese.Big5,
-		"euc-jp":       japanese.EUCJP,
-		"shift_jis":    japanese.ShiftJIS,
-		"shift-jis":    japanese.ShiftJIS,
-		"iso-2022-jp":  japanese.ISO2022JP,
-		"euc-kr":       korean.EUCKR,
-		"ks_c_5601-1987": korean.EUCKR,
-		"windows-1250": charmap.Windows1250,
-		"windows-1251": charmap.Windows1251,
-		"windows-1252": charmap.Windows1252,
-		"windows-1254": charmap.Windows1254,
-		"iso-8859-1":   charmap.ISO8859_1,
-		"iso-8859-2":   charmap.ISO8859_2,
-		"iso-8859-15":  charmap.ISO8859_15,
-		"koi8-r":       charmap.KOI8R,
-		"utf-16":       unicode.UTF16(unicode.LittleEndian, unicode.UseBOM),
-		"utf-16le":     unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM),
-		"utf-16be":     unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM),
+		"utf8":            encoding.Nop,
+		"utf_8":           encoding.Nop,
+		"us-ascii":        encoding.Nop,
+		"ascii":           encoding.Nop,
+		"ansi_x3.4-1968":  encoding.Nop,
+		"gb18030":         simplifiedchinese.GB18030,
+		"gbk":             simplifiedchinese.GBK,
+		"x-gbk":           simplifiedchinese.GBK,
+		"cp936":           simplifiedchinese.GB18030,
+		"ms936":           simplifiedchinese.GB18030,
+		"chinese":         simplifiedchinese.GB18030,
+		"gb2312":          simplifiedchinese.GB18030, // GB18030 is a strict superset of GB2312/GBK
+		"gb2312-80":       simplifiedchinese.GB18030,
+		"gb_2312":         simplifiedchinese.GB18030,
+		"gb_2312-80":      simplifiedchinese.GB18030,
+		"csgb2312":        simplifiedchinese.GB18030,
+		"csiso58gb231280": simplifiedchinese.GB18030,
+		"iso-ir-58":       simplifiedchinese.GB18030,
+		"hz-gb-2312":      simplifiedchinese.HZGB2312,
+		"big5":            traditionalchinese.Big5,
+		"big5-hkscs":      traditionalchinese.Big5,
+		"euc-jp":          japanese.EUCJP,
+		"shift_jis":       japanese.ShiftJIS,
+		"shift-jis":       japanese.ShiftJIS,
+		"iso-2022-jp":     japanese.ISO2022JP,
+		"euc-kr":          korean.EUCKR,
+		"ks_c_5601-1987":  korean.EUCKR,
+		"windows-1250":    charmap.Windows1250,
+		"windows-1251":    charmap.Windows1251,
+		"windows-1252":    charmap.Windows1252,
+		"windows-1254":    charmap.Windows1254,
+		"latin1":          charmap.ISO8859_1,
+		"iso8859-1":       charmap.ISO8859_1,
+		"iso_8859-1":      charmap.ISO8859_1,
+		"iso-8859-1":      charmap.ISO8859_1,
+		"iso-8859-2":      charmap.ISO8859_2,
+		"iso-8859-15":     charmap.ISO8859_15,
+		"koi8-r":          charmap.KOI8R,
+		"utf-16":          unicode.UTF16(unicode.LittleEndian, unicode.UseBOM),
+		"utf-16le":        unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM),
+		"utf-16be":        unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM),
 	}
 	for name, enc := range charsets {
 		charset.RegisterEncoding(name, enc)
@@ -72,9 +88,10 @@ var (
 func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid uint32) (*db.MessageDetail, error) {
 	msgID := uuid.NewString()
 	mr, err := mail.CreateReader(bytes.NewReader(raw))
-	if err != nil {
+	if err != nil && !message.IsUnknownCharset(err) {
 		// Graceful fallback if MIME headers are slightly malformed
-		snippet := makeSnippet(string(raw), "")
+		rawBody := extractRawBodyFallback(raw)
+		snippet := makeSnippet(rawBody, "")
 		return &db.MessageDetail{
 			MessageSummary: db.MessageSummary{
 				ID:        msgID,
@@ -86,7 +103,7 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 				Date:      time.Now().UTC(),
 				SizeBytes: int64(len(raw)),
 			},
-			BodyText: string(raw),
+			BodyText: rawBody,
 		}, nil
 	}
 
@@ -131,9 +148,12 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 		if err == io.EOF {
 			break
 		}
-		if err != nil {
+		if err != nil && !message.IsUnknownCharset(err) {
 			// Continue with what we already parsed rather than failing the whole message
 			break
+		}
+		if p == nil {
+			continue
 		}
 
 		switch ph := p.Header.(type) {
@@ -175,6 +195,12 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 
 	bodyText := bodyTextBuilder.String()
 	bodyHTML := bodyHTMLBuilder.String()
+
+	if strings.TrimSpace(bodyText) == "" && strings.TrimSpace(bodyHTML) == "" {
+		if fallback := extractRawBodyFallback(raw); fallback != "" {
+			bodyText = fallback
+		}
+	}
 
 	// Rewrite cid: inline image references to our local authenticated attachment endpoint
 	if bodyHTML != "" && len(attachments) > 0 {
@@ -311,4 +337,14 @@ func makeSnippet(bodyText, bodyHTML string) string {
 		return string(runes[:160]) + "…"
 	}
 	return src
+}
+
+func extractRawBodyFallback(raw []byte) string {
+	if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx >= 0 {
+		return strings.TrimSpace(string(raw[idx+4:]))
+	}
+	if idx := bytes.Index(raw, []byte("\n\n")); idx >= 0 {
+		return strings.TrimSpace(string(raw[idx+2:]))
+	}
+	return strings.TrimSpace(string(raw))
 }
