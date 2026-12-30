@@ -18,6 +18,7 @@ import { ComposeModal } from './components/ComposeModal';
 import { AccountModal } from './components/AccountModal';
 import { SettingsModal } from './components/SettingsModal';
 import { LogsModal } from './components/LogsModal';
+import { DeleteAccountModal } from './components/DeleteAccountModal';
 
 const EMPTY_UNIFIED: UnifiedCounts = {
   inboxUnread: 0,
@@ -68,6 +69,7 @@ export default function App() {
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState<Account | null>(null);
   const [toast, setToast] = useState<{ text: string; kind: 'info' | 'err' } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -227,7 +229,7 @@ export default function App() {
       const tag = (e.target as HTMLElement)?.tagName;
       const isEditable =
         tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable;
-      if (isEditable || composeOpen || addAccountOpen || settingsOpen || logsOpen) return;
+      if (isEditable || composeOpen || addAccountOpen || settingsOpen || logsOpen || deletingAccount) return;
 
       if (e.key === '/') {
         e.preventDefault();
@@ -252,7 +254,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [authenticated, composeOpen, addAccountOpen, settingsOpen, logsOpen, messages, selectedId, handleSelectMessage]);
+  }, [authenticated, composeOpen, addAccountOpen, settingsOpen, logsOpen, deletingAccount, messages, selectedId, handleSelectMessage]);
 
   const handleToggleStar = async (msg: MessageSummary | MessageDetail, e?: React.MouseEvent) => {
     e?.stopPropagation();
@@ -364,9 +366,6 @@ export default function App() {
   };
 
   const handleDeleteAccount = async (acc: Account) => {
-    if (!window.confirm(`确定要移除账号「${acc.email}」及其本地缓存邮件吗？（不会删除远程服务器上的邮件）`)) {
-      return;
-    }
     try {
       await api.deleteAccount(acc.id);
       setActiveMessage(null);
@@ -431,7 +430,7 @@ export default function App() {
           api.syncAccount(id);
           showToast('正在后台同步邮箱…');
         }}
-        onDeleteAccount={handleDeleteAccount}
+        onDeleteAccount={(acc) => setDeletingAccount(acc)}
         onOpenAddAccount={() => setAddAccountOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenLogs={() => setLogsOpen(true)}
@@ -501,6 +500,12 @@ export default function App() {
       />
 
       <LogsModal open={logsOpen} onClose={() => setLogsOpen(false)} />
+
+      <DeleteAccountModal
+        account={deletingAccount}
+        onClose={() => setDeletingAccount(null)}
+        onConfirmDelete={handleDeleteAccount}
+      />
 
       {toast && (
         <div
