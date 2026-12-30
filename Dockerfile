@@ -32,17 +32,21 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 # Stage 3: Minimal Runtime Image (~25MB)
 # ============================================
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata && \
-    adduser -D -u 10001 webmail && \
+RUN apk add --no-cache ca-certificates tzdata su-exec && \
+    addgroup -g 10001 webmail && \
+    adduser -D -u 10001 -G webmail webmail && \
     mkdir -p /data && chown -R webmail:webmail /data
 
 WORKDIR /app
 COPY --from=go-builder /out/webmail /app/webmail
-
-USER webmail
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh && \
+    chmod +x /usr/local/bin/docker-entrypoint.sh
 
 ENV PORT=8080 \
     DATA_DIR=/data \
+    PUID=10001 \
+    PGID=10001 \
     AUTH_USERNAME=admin \
     AUTH_PASSWORD=admin123 \
     MAX_MAIL_DB_MB=2048 \
@@ -54,4 +58,4 @@ VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8080/api/health || exit 1
 
-ENTRYPOINT ["/app/webmail"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

@@ -68,7 +68,9 @@ jobs:
 
       - name: Smoke Test Docker Container
         run: |
+          mkdir -p /tmp/webmail-ci-data
           docker run -d --name webmail-ci -p 18080:8080 \
+            -v /tmp/webmail-ci-data:/data \
             -e AUTH_USERNAME=admin \
             -e AUTH_PASSWORD=citestpass \
             webmail:ci
@@ -76,3 +78,4 @@ jobs:
           curl -fsS http://127.0.0.1:18080/api/health
           curl -fsS http://127.0.0.1:18080/api/auth/status
           docker rm -f webmail-ci
+          rm -rf /tmp/webmail-ci-data
