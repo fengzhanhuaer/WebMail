@@ -18,6 +18,7 @@ import (
 	"github.com/emersion/go-sasl"
 	"golang.org/x/oauth2"
 
+	"webmail/internal/applog"
 	"webmail/internal/config"
 	"webmail/internal/crypto"
 	"webmail/internal/db"
@@ -229,9 +230,11 @@ func (m *Manager) StartAuth(providerID, accountID, baseURL string) (string, erro
 		CodeVerifier: verifier,
 		AccountID:    accountID,
 		RedirectURI:  oc.RedirectURL,
-		ExpiresAt:    now.Add(10 * time.Minute),
+		ExpiresAt:    now.Add(30 * time.Minute),
 	}
 	m.mu.Unlock()
+
+	applog.Info("oauth", fmt.Sprintf("发起 %s OAuth 2.0 授权", providerID), "redirect_uri="+oc.RedirectURL)
 
 	opts := []oauth2.AuthCodeOption{
 		oauth2.SetAuthURLParam("code_challenge", challenge),
@@ -264,8 +267,13 @@ func (m *Manager) HandleCallback(ctx context.Context, providerID, state, code st
 	}
 	m.mu.Unlock()
 
-	if !ok || time.Now().After(st.ExpiresAt) || st.Provider != providerID {
-		return nil, errors.New("OAuth state 无效或已过期，请重新发起授权")
+	if !ok {
+		applog.Error("oauth", fmt.Sprintf("%s OAuth 回调失败：state 不存在（可能容器已重启）", providerID))
+		return nil, errors.New("OAuth state 无效或容器已重启，请重新发起授权")
+	}
+	if time.Now().After(st.ExpiresAt) || st.Provider != providerID {
+		applog.Error("oauth", fmt.Sprintf("%s OAuth 回调失败：state 已过期或服务商不匹配", providerID))
+		return nil, errors.New("OAuth state 已过期，请重新发起授权")
 	}
 
 	oc, err := m.oauth2Config(providerID, "")
@@ -276,8 +284,10 @@ func (m *Manager) HandleCallback(ctx context.Context, providerID, state, code st
 		oc.RedirectURL = st.RedirectURI
 	}
 
+	applog.Info("oauth", fmt.Sprintf("正在向 %s 交换 OAuth Token…", providerID), "token_url="+oc.Endpoint.TokenURL+" redirect_uri="+oc.RedirectURL)
 	tok, err := oc.Exchange(ctx, code, oauth2.SetAuthURLParam("code_verifier", st.CodeVerifier))
 	if err != nil {
+		applog.Error("oauth", fmt.Sprintf("交换 %s OAuth Token 失败", providerID), err.Error())
 		return nil, fmt.Errorf("交换 OAuth Token 失败: %w", err)
 	}
 

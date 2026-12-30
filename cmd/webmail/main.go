@@ -11,6 +11,7 @@ import (
 
 	webmail "webmail"
 	"webmail/internal/api"
+	"webmail/internal/applog"
 	"webmail/internal/config"
 	"webmail/internal/crypto"
 	"webmail/internal/db"
@@ -23,6 +24,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
+	applog.Init(cfg.DataDir)
 
 	store, err := db.OpenWithShardLimit(cfg.DataDir, cfg.MaxMailDBMB*1024*1024)
 	if err != nil {
@@ -70,7 +72,7 @@ func main() {
 		if pubInfo == "" {
 			pubInfo = "auto (from reverse proxy / Host)"
 		}
-		log.Printf("WebMail listening on http://0.0.0.0:%s (Public URL: %s, DataDir: %s, MaxMailDB: %dMB)", cfg.Port, pubInfo, cfg.DataDir, cfg.MaxMailDBMB)
+		applog.Info("system", "WebMail 服务已启动", "port="+cfg.Port+" publicURL="+pubInfo+" dataDir="+cfg.DataDir)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("http server error: %v", err)
 		}

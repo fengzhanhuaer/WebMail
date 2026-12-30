@@ -167,3 +167,12 @@ export interface ComposePrefill {
   inReplyTo?: string;
   referencesHeader?: string;
 }
+
+export interface LogEntry {
+  id: number;
+  timestamp: string;
+  level: 'info' | 'warn' | 'error';
+  category: string;
+  message: string;
+  detail?: string;
+}

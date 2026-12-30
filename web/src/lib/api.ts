@@ -1,6 +1,7 @@
 import type {
   Account,
   Draft,
+  LogEntry,
   MessageDetail,
   MessageSummary,
   ProviderPreset,
@@ -133,4 +134,15 @@ export const api = {
   saveDraft: (payload: any) =>
     request<{ draft: Draft }>('/api/drafts', { method: 'POST', body: JSON.stringify(payload) }),
   deleteDraft: (id: string) => request<{ ok: boolean }>(`/api/drafts/${id}`, { method: 'DELETE' }),
+
+  // Logs
+  listLogs: (params?: { level?: string; category?: string; limit?: number }) => {
+    const usp = new URLSearchParams();
+    if (params?.level && params.level !== 'all') usp.set('level', params.level);
+    if (params?.category && params.category !== 'all') usp.set('category', params.category);
+    if (params?.limit) usp.set('limit', String(params.limit));
+    const qs = usp.toString();
+    return request<{ logs: LogEntry[] }>(`/api/logs${qs ? `?${qs}` : ''}`);
+  },
+  clearLogs: () => request<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
 };

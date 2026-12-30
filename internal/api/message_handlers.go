@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"webmail/internal/applog"
 	"webmail/internal/db"
 	"webmail/internal/mail"
 )
@@ -311,9 +312,11 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
 	if err := s.Mail.SendMail(ctx, acc, req); err != nil {
+		applog.Error("smtp", "发送邮件失败: "+acc.Email, err.Error())
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	applog.Info("smtp", "发送邮件成功: "+acc.Email, "subject="+req.Subject)
 
 	if draftID != "" {
 		_ = s.Store.DeleteDraft(draftID)

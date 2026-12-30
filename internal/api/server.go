@@ -68,6 +68,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/drafts/{id}", s.requireAuth(s.handleDeleteDraft))
 
 	mux.HandleFunc("GET /api/events", s.requireAuth(s.handleSSE))
+	mux.HandleFunc("GET /api/logs", s.requireAuth(s.handleListLogs))
+	mux.HandleFunc("DELETE /api/logs", s.requireAuth(s.handleClearLogs))
 
 	// SPA Static Files Fallback
 	mux.Handle("/", s.spaHandler())

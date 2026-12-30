@@ -17,6 +17,7 @@ import { ReadingPane } from './components/ReadingPane';
 import { ComposeModal } from './components/ComposeModal';
 import { AccountModal } from './components/AccountModal';
 import { SettingsModal } from './components/SettingsModal';
+import { LogsModal } from './components/LogsModal';
 
 const EMPTY_UNIFIED: UnifiedCounts = {
   inboxUnread: 0,
@@ -66,15 +67,18 @@ export default function App() {
   const [composePrefill, setComposePrefill] = useState<ComposePrefill | null>(null);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; kind: 'info' | 'err' } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const showToast = useCallback((text: string, kind: 'info' | 'err' = 'info') => {
     setToast({ text, kind });
-    setTimeout(() => {
-      setToast((prev) => (prev?.text === text ? null : prev));
-    }, 3600);
+    if (kind !== 'err') {
+      setTimeout(() => {
+        setToast((prev) => (prev?.text === text ? null : prev));
+      }, 4000);
+    }
   }, []);
 
   // Apply theme
@@ -223,7 +227,7 @@ export default function App() {
       const tag = (e.target as HTMLElement)?.tagName;
       const isEditable =
         tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable;
-      if (isEditable || composeOpen || addAccountOpen || settingsOpen) return;
+      if (isEditable || composeOpen || addAccountOpen || settingsOpen || logsOpen) return;
 
       if (e.key === '/') {
         e.preventDefault();
@@ -248,7 +252,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [authenticated, composeOpen, addAccountOpen, settingsOpen, messages, selectedId, handleSelectMessage]);
+  }, [authenticated, composeOpen, addAccountOpen, settingsOpen, logsOpen, messages, selectedId, handleSelectMessage]);
 
   const handleToggleStar = async (msg: MessageSummary | MessageDetail, e?: React.MouseEvent) => {
     e?.stopPropagation();
@@ -430,6 +434,7 @@ export default function App() {
         onDeleteAccount={handleDeleteAccount}
         onOpenAddAccount={() => setAddAccountOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenLogs={() => setLogsOpen(true)}
         onToggleTheme={() => setDarkMode((d) => !d)}
         onLogout={handleLogout}
       />
@@ -495,16 +500,38 @@ export default function App() {
         onSaved={(msg) => showToast(msg)}
       />
 
+      <LogsModal open={logsOpen} onClose={() => setLogsOpen(false)} />
+
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl text-xs font-medium shadow-xl border ${
+          className={`fixed bottom-5 right-5 z-50 max-w-lg px-4 py-3 rounded-xl text-xs font-medium shadow-xl border flex items-start gap-3 ${
             toast.kind === 'err'
               ? 'bg-red-600 text-white border-red-500'
               : 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 border-black/10'
           }`}
         >
-          {toast.text}
+          <span className="flex-1 break-all select-text leading-relaxed">{toast.text}</span>
+          {toast.kind === 'err' && (
+            <button
+              type="button"
+              onClick={() => {
+                setLogsOpen(true);
+                setToast(null);
+              }}
+              className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-white shrink-0 cursor-pointer"
+            >
+              查看日志
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="关闭提示"
+            className="opacity-80 hover:opacity-100 shrink-0 cursor-pointer font-bold"
+          >
+            ✕
+          </button>
         </div>
       )}
     </div>

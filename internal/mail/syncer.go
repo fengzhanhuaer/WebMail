@@ -3,10 +3,12 @@ package mail
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"fmt"
 	"strconv"
 	"sync"
 	"time"
+
+	"webmail/internal/applog"
 )
 
 // Event is pushed to connected web clients over SSE (/api/events).
@@ -155,11 +157,17 @@ func (sy *Syncer) TriggerAccountSync(accountID string) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 
+		applog.Info("sync", fmt.Sprintf("开始同步邮箱 %s (%s)", acc.Email, acc.Provider))
 		n, err := sy.Client.SyncAccount(ctx, acc)
 		if err != nil {
-			log.Printf("[sync] account %s (%s) error: %v", acc.Email, acc.Provider, err)
+			applog.Error("sync", fmt.Sprintf("同步邮箱 %s 失败", acc.Email), err.Error())
 			sy.Broadcast(Event{Type: "sync_error", AccountID: acc.ID, Message: err.Error()})
 			return
+		}
+		if n > 0 {
+			applog.Info("sync", fmt.Sprintf("同步邮箱 %s 完成，拉取 %d 封新邮件", acc.Email, n))
+		} else {
+			applog.Info("sync", fmt.Sprintf("同步邮箱 %s 完成，无新增邮件", acc.Email))
 		}
 		sy.Broadcast(Event{Type: "sync_complete", AccountID: acc.ID, NewCount: n})
 	}()

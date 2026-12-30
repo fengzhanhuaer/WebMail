@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"webmail/internal/applog"
 	"webmail/internal/db"
 	"webmail/internal/mail"
 	"webmail/internal/oauth"
@@ -204,9 +205,11 @@ func (s *Server) handleTestAccount(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	if err := s.Mail.TestConnection(ctx, acc); err != nil {
+		applog.Error("imap", "邮箱连接测试失败: "+acc.Email, err.Error())
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	applog.Info("imap", "邮箱连接测试成功: "+acc.Email, acc.IMAPHost)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "IMAP 连接与收件箱验证成功！"})
 }
 
@@ -239,15 +242,18 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	if err := s.Mail.TestConnection(ctx, acc); err != nil {
+		applog.Error("imap", "添加邮箱验证失败: "+acc.Email, err.Error())
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 
 	if err := s.Store.CreateAccount(acc); err != nil {
+		applog.Error("system", "保存邮箱账号失败: "+acc.Email, err.Error())
 		writeError(w, http.StatusInternalServerError, "保存账号失败: "+err.Error())
 		return
 	}
 
+	applog.Info("system", "已添加邮箱账号: "+acc.Email, "provider="+acc.Provider+" dbDir="+acc.DBDir)
 	s.Syncer.Broadcast(mail.Event{Type: "accounts_changed", AccountID: acc.ID})
 	s.Syncer.TriggerAccountSync(acc.ID)
 
@@ -355,10 +361,13 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	prov := r.PathValue("provider")
 	if errDesc := r.URL.Query().Get("error_description"); errDesc != "" {
+		errCode := r.URL.Query().Get("error")
+		applog.Error("oauth", "OAuth 服务商返回错误 ("+prov+")", errCode+": "+errDesc)
 		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", errDesc), http.StatusFound)
 		return
 	}
 	if errCode := r.URL.Query().Get("error"); errCode != "" {
+		applog.Error("oauth", "OAuth 服务商返回错误 ("+prov+")", errCode)
 		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", errCode), http.StatusFound)
 		return
 	}
@@ -366,15 +375,17 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
 	if state == "" || code == "" {
+		applog.Error("oauth", "OAuth 回调缺少 state 或 code 参数 ("+prov+")", r.URL.RawQuery)
 		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", "缺少 OAuth 回调参数"), http.StatusFound)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 
 	res, err := s.OAuth.HandleCallback(ctx, prov, state, code)
 	if err != nil {
+		applog.Error("oauth", "OAuth 回调处理失败 ("+prov+")", err.Error())
 		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", err.Error()), http.StatusFound)
 		return
 	}
@@ -438,6 +449,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		targetID = acc.ID
 	}
 
+	applog.Info("oauth", "OAuth 2.0 授权成功: "+res.Email, "provider="+prov)
 	s.Syncer.Broadcast(mail.Event{Type: "accounts_changed", AccountID: targetID})
 	s.Syncer.TriggerAccountSync(targetID)
 

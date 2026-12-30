@@ -13,6 +13,7 @@ import {
   PenSquare,
   Plus,
   RefreshCw,
+  ScrollText,
   Send,
   Settings,
   ShieldAlert,
@@ -36,6 +37,7 @@ interface SidebarProps {
   onDeleteAccount: (account: Account) => void;
   onOpenAddAccount: () => void;
   onOpenSettings: () => void;
+  onOpenLogs: () => void;
   onToggleTheme: () => void;
   onLogout: () => void;
 }
@@ -81,6 +83,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteAccount,
   onOpenAddAccount,
   onOpenSettings,
+  onOpenLogs,
   onToggleTheme,
   onLogout,
 }) => {
@@ -337,6 +340,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             style={{ color: 'var(--text-secondary)' }}
           >
             {darkMode ? <Sun size={15} /> : <Moon size={15} />}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenLogs}
+            title="查看运行日志"
+            className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            <ScrollText size={15} />
           </button>
           <button
             type="button"
