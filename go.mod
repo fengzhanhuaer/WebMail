@@ -1,4 +1,4 @@
-module thunderweb
+module webmail
 
 go 1.24
 

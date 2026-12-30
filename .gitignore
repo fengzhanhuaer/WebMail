@@ -1,6 +1,6 @@
 # Binaries & build artifacts
-/thunderweb
-/thunderweb.exe
+/webmail
+/webmail.exe
 /bin/
 /data/
 *.db

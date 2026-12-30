@@ -23,7 +23,7 @@ import (
 	"golang.org/x/text/encoding/traditionalchinese"
 	"golang.org/x/text/encoding/unicode"
 
-	"thunderweb/internal/db"
+	"webmail/internal/db"
 )
 
 func init() {

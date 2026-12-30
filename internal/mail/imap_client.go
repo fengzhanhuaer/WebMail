@@ -14,9 +14,9 @@ import (
 	"github.com/emersion/go-message/charset"
 	"github.com/google/uuid"
 
-	"thunderweb/internal/crypto"
-	"thunderweb/internal/db"
-	"thunderweb/internal/oauth"
+	"webmail/internal/crypto"
+	"webmail/internal/db"
+	"webmail/internal/oauth"
 )
 
 const initialSyncBatchSize = 50
@@ -80,9 +80,9 @@ func (s *ClientService) ConnectIMAP(ctx context.Context, acc *db.Account) (*imap
 	caps, _ := c.Capability().Wait()
 	if acc.RequiresIMAPID || (caps != nil && caps.Has(imap.CapID)) {
 		_, _ = c.ID(&imap.IDData{
-			Name:    "ThunderWeb",
+			Name:    "WebMail",
 			Version: "1.0.0",
-			Vendor:  "ThunderWeb",
+			Vendor:  "WebMail",
 			Address: acc.Email,
 		}).Wait()
 	}

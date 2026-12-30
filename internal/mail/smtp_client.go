@@ -16,7 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"thunderweb/internal/db"
+	"webmail/internal/db"
 )
 
 // OutgoingAttachment is an attachment uploaded from the compose modal.
@@ -157,7 +157,7 @@ func buildMIMEMessage(acc *db.Account, req ComposeRequest) ([]byte, error) {
 		fromHeader = fmt.Sprintf("%s <%s>", mime.QEncoding.Encode("utf-8", acc.DisplayName), acc.Email)
 	}
 
-	domain := "thunderweb.local"
+	domain := "webmail.local"
 	if parts := strings.Split(acc.Email, "@"); len(parts) == 2 && parts[1] != "" {
 		domain = parts[1]
 	}
@@ -177,7 +177,7 @@ func buildMIMEMessage(acc *db.Account, req ComposeRequest) ([]byte, error) {
 		fmt.Fprintf(&buf, "References: %s\r\n", req.ReferencesHeader)
 	}
 	buf.WriteString("MIME-Version: 1.0\r\n")
-	buf.WriteString("X-Mailer: ThunderWeb 1.0\r\n")
+	buf.WriteString("X-Mailer: WebMail 1.0\r\n")
 
 	plainText := req.BodyText
 	if plainText == "" && req.BodyHTML != "" {

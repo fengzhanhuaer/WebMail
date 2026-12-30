@@ -290,7 +290,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
             <div className="p-4 rounded-xl border space-y-3" style={{ background: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}>
               <label className="block text-sm font-semibold">后台自动同步间隔</label>
               <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                ThunderWeb 会在后台定时增量拉取所有已启用的邮箱账号（最低 30 秒，建议 180 秒以避免触发 QQ/163 频控）。
+                WebMail 会在后台定时增量拉取所有已启用的邮箱账号（最低 30 秒，建议 180 秒以避免触发 QQ/163 频控）。
               </p>
               <select
                 value={syncInterval}

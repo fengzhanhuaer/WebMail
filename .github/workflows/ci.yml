@@ -43,7 +43,7 @@ jobs:
           go test -v -race ./...
 
       - name: Build Embedded Binary
-        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/thunderweb ./cmd/thunderweb
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/webmail ./cmd/webmail
 
   docker-build-check:
     name: Docker Build Check
@@ -62,17 +62,17 @@ jobs:
           context: .
           push: false
           load: true
-          tags: thunderweb:ci
+          tags: webmail:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Smoke Test Docker Container
         run: |
-          docker run -d --name tw-ci -p 18080:8080 \
+          docker run -d --name webmail-ci -p 18080:8080 \
             -e AUTH_USERNAME=admin \
             -e AUTH_PASSWORD=citestpass \
-            thunderweb:ci
+            webmail:ci
           sleep 3
           curl -fsS http://127.0.0.1:18080/api/health
           curl -fsS http://127.0.0.1:18080/api/auth/status
-          docker rm -f tw-ci
+          docker rm -f webmail-ci

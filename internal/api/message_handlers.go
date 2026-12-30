@@ -14,8 +14,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"thunderweb/internal/db"
-	"thunderweb/internal/mail"
+	"webmail/internal/db"
+	"webmail/internal/mail"
 )
 
 func (s *Server) handleFolderSummary(w http.ResponseWriter, r *http.Request) {

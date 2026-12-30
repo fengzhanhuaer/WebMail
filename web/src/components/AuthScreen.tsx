@@ -51,7 +51,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           >
             <Mail size={28} />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">ThunderWeb</h1>
+          <h1 className="text-2xl font-bold tracking-tight">WebMail</h1>
           <p className="text-sm mt-1.5" style={{ color: 'var(--text-secondary)' }}>
             请使用在 Docker Compose 中配置的账号密码登录
           </p>

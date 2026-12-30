@@ -8,11 +8,11 @@ import (
 	"path"
 	"strings"
 
-	"thunderweb/internal/config"
-	"thunderweb/internal/crypto"
-	"thunderweb/internal/db"
-	"thunderweb/internal/mail"
-	"thunderweb/internal/oauth"
+	"webmail/internal/config"
+	"webmail/internal/crypto"
+	"webmail/internal/db"
+	"webmail/internal/mail"
+	"webmail/internal/oauth"
 )
 
 const sessionCookieName = "tw_session"
@@ -86,7 +86,29 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "thunderweb"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "webmail"})
+}
+
+// resolvePublicURL returns explicit PUBLIC_URL if configured, otherwise dynamically derives
+// scheme + host from reverse-proxy headers (Caddy/Nginx X-Forwarded-Proto & X-Forwarded-Host) or r.Host.
+func (s *Server) resolvePublicURL(r *http.Request) string {
+	if s.Cfg.PublicURL != "" {
+		return s.Cfg.PublicURL
+	}
+	scheme := "http"
+	if proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); proto != "" {
+		scheme = strings.ToLower(proto)
+	} else if r.TLS != nil {
+		scheme = "https"
+	}
+	host := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0])
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	if host == "" {
+		host = "localhost:" + s.Cfg.Port
+	}
+	return scheme + "://" + host
 }
 
 func (s *Server) isAuthenticated(r *http.Request) bool {

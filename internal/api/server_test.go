@@ -14,11 +14,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"thunderweb/internal/config"
-	"thunderweb/internal/crypto"
-	"thunderweb/internal/db"
-	"thunderweb/internal/mail"
-	"thunderweb/internal/oauth"
+	"webmail/internal/config"
+	"webmail/internal/crypto"
+	"webmail/internal/db"
+	"webmail/internal/mail"
+	"webmail/internal/oauth"
 )
 
 func newTestServerWithShardLimit(t *testing.T, maxShardBytes int64) *Server {
@@ -33,7 +33,7 @@ func newTestServerWithShardLimit(t *testing.T, maxShardBytes int64) *Server {
 	cfg := &config.Config{
 		Port:                "8080",
 		DataDir:             dir,
-		PublicURL:           "http://localhost:8080",
+		PublicURL:           "",
 		MasterKey:           "test-master-key-0123456789abcdef0123456789abcdef",
 		AuthUsername:        "admin",
 		AuthPassword:        "compose-pass-123",
@@ -327,5 +327,23 @@ func TestAccountDBShardingRolloverAndCrossShardSearch(t *testing.T) {
 	updatedFolder, _ = srv.Store.GetFolderInAccount(acc.ID, folder.ID)
 	if updatedFolder.UnreadCount != 2 {
 		t.Fatalf("expected unread=2 after marking sealed shard msg seen, got %d", updatedFolder.UnreadCount)
+	}
+}
+
+func TestResolvePublicURLBehindReverseProxy(t *testing.T) {
+	srv := newTestServer(t)
+
+	// Behind Caddy reverse proxy without PUBLIC_URL env set
+	req := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	req.Host = "mail.example.com"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if got := srv.resolvePublicURL(req); got != "https://mail.example.com" {
+		t.Fatalf("expected https://mail.example.com, got %q", got)
+	}
+
+	// Explicit PUBLIC_URL overrides headers
+	srv.Cfg.PublicURL = "https://override.example.com"
+	if got := srv.resolvePublicURL(req); got != "https://override.example.com" {
+		t.Fatalf("expected override URL, got %q", got)
 	}
 }

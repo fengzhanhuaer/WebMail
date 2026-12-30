@@ -109,7 +109,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
           <Mail size={32} />
         </div>
         <h2 className="text-lg font-semibold">
-          {accounts.length === 0 ? '欢迎使用 ThunderWeb' : '选择一封邮件开始阅读'}
+          {accounts.length === 0 ? '欢迎使用 WebMail' : '选择一封邮件开始阅读'}
         </h2>
         <p className="text-sm mt-1.5 max-w-md" style={{ color: 'var(--text-muted)' }}>
           {accounts.length === 0
@@ -276,7 +276,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
           >
             <div className="flex items-center gap-2">
               <Shield size={15} className="text-amber-500 shrink-0" />
-              <span>为了保护您的隐私，ThunderWeb 已自动阻止此邮件中的远程图片。</span>
+              <span>为了保护您的隐私，WebMail 已自动阻止此邮件中的远程图片。</span>
             </div>
             <button
               type="button"

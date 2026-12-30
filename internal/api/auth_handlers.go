@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"thunderweb/internal/crypto"
+	"webmail/internal/crypto"
 )
 
 const (
@@ -170,8 +170,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
-	gmailCfg := s.OAuth.GetProviderConfig("gmail")
-	outlookCfg := s.OAuth.GetProviderConfig("outlook")
+	baseURL := s.resolvePublicURL(r)
+	gmailCfg := s.OAuth.GetProviderConfig("gmail", baseURL)
+	outlookCfg := s.OAuth.GetProviderConfig("outlook", baseURL)
 	username, _ := s.Store.GetSetting(authUsernameKey)
 
 	syncInterval := s.Cfg.SyncIntervalSeconds
@@ -183,7 +184,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"username":            username,
-		"publicUrl":           s.Cfg.PublicURL,
+		"publicUrl":           baseURL,
 		"syncIntervalSeconds": syncInterval,
 		"oauth": map[string]any{
 			"gmail": map[string]any{

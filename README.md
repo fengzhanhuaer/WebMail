@@ -1,6 +1,6 @@
-# ThunderWeb — 类 Thunderbird Docker 版多账号 Web 邮件客户端
+# WebMail — 类 Thunderbird Docker 版多账号 Web 邮件客户端
 
-**ThunderWeb** 是一款基于 **Go + React + SQLite** 打造的轻量级、单二进制自托管 Web 邮件客户端，界面与交互借鉴 Mozilla Thunderbird（经典三栏视图 + 统一收件箱），支持 Docker 一键部署，开箱兼容 **Outlook / Microsoft 365、Gmail、QQ 邮箱、网易 163/126 邮箱** 以及任意标准 IMAP/SMTP 邮箱。
+**WebMail** 是一款基于 **Go + React + SQLite** 打造的轻量级、单二进制自托管 Web 邮件客户端，界面与交互借鉴 Mozilla Thunderbird（经典三栏视图 + 统一收件箱），支持 Docker 一键部署，开箱兼容 **Outlook / Microsoft 365、Gmail、QQ 邮箱、网易 163/126 邮箱** 以及任意标准 IMAP/SMTP 邮箱。
 
 ## 核心特性
 
@@ -45,30 +45,30 @@ docker compose up -d --build
 ### 1. QQ 邮箱 / Foxmail（最简单，约 1 分钟）
 1. 登录网页版 [QQ 邮箱](https://mail.qq.com) → **设置** → **账号与安全** → **安全设置**。
 2. 开启 **IMAP/SMTP 服务**，短信验证后复制生成的 **16 位授权码**。
-3. 在 ThunderWeb 选择「QQ 邮箱」，填写邮箱地址与授权码，点击「添加并同步邮箱」。
+3. 在 WebMail 选择「QQ 邮箱」，填写邮箱地址与授权码，点击「添加并同步邮箱」。
 
 ### 2. 网易 163 / 126 邮箱（约 1 分钟）
 1. 登录网页版 [163 邮箱](https://mail.163.com) → **设置** → **POP3/SMTP/IMAP**。
 2. 开启 **IMAP/SMTP 服务**，复制生成的 **16 位客户端授权密码**。
-3. 在 ThunderWeb 选择「网易 163」，输入邮箱地址与授权密码即可（系统会自动识别 `@126.com` / `@yeah.net` 并自动发送 IMAP ID 握手）。
+3. 在 WebMail 选择「网易 163」，输入邮箱地址与授权密码即可（系统会自动识别 `@126.com` / `@yeah.net` 并自动发送 IMAP ID 握手）。
 
 ### 3. Gmail（支持两种方式）
 - **方式 A（应用专用密码，无需配置 OAuth 应用）**：
   1. 开启 Google 账号「两步验证」。
   2. 前往 [Google 应用专用密码](https://myaccount.google.com/apppasswords) 生成 16 位专用密码。
-  3. 在 ThunderWeb 选择「Gmail → 应用专用密码」直接填入即可。
+  3. 在 WebMail 选择「Gmail → 应用专用密码」直接填入即可。
 - **方式 B（OAuth 2.0 一键授权）**：
   1. 前往 [Google Cloud Console](https://console.cloud.google.com/) 创建 OAuth 2.0 客户端（类型选择 **Web 应用**）。
-  2. 添加重定向 URI：`{PUBLIC_URL}/api/oauth/gmail/callback`（例如 `http://localhost:8080/api/oauth/gmail/callback`）。
-  3. 在 ThunderWeb 网页端左下角 **设置 → OAuth 2.0 配置** 填入 Client ID 与 Client Secret（或通过环境变量传入），即可一键授权。
+  2. 添加重定向 URI：`https://你的域名/api/oauth/gmail/callback`（通过 Caddy/Nginx 反代访问时，系统会自动识别域名并在设置页显示可复制的回调地址）。
+  3. 在 WebMail 网页端左下角 **设置 → OAuth 2.0 配置** 填入 Client ID 与 Client Secret（或通过环境变量传入），即可一键授权。
 
 ### 4. Outlook / Hotmail / Microsoft 365（推荐 OAuth 2.0）
 微软已禁用个人与组织账户的基础密码认证，推荐使用内置 OAuth 2.0：
 1. 前往 [Azure Portal → 应用注册](https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade) 点击「新注册」。
 2. 受支持的账户类型选择：**任何组织目录中的账户和个人 Microsoft 账户**（Tenant ID 保持 `common`）。
-3. 重定向 URI 平台选 **Web**，填入：`{PUBLIC_URL}/api/oauth/outlook/callback`（可在 ThunderWeb 设置页一键复制）。
+3. 重定向 URI 平台选 **Web**，填入 WebMail 设置页自动生成的回调地址：`https://你的域名/api/oauth/outlook/callback`。
 4. 在「API 权限」中添加委派权限：`IMAP.AccessAsUser.All`、`SMTP.Send`、`offline_access`、`openid`、`email`、`profile`。
-5. 在「证书和密码」中创建客户端密码（Client Secret），然后将 **Application (Client) ID** 与 **Client Secret** 填入 ThunderWeb **设置 → OAuth 2.0 配置** 即可一键登录 Outlook。
+5. 在「证书和密码」中创建客户端密码（Client Secret），然后将 **Application (Client) ID** 与 **Client Secret** 填入 WebMail **设置 → OAuth 2.0 配置** 即可一键登录 Outlook。
 
 ---
 
@@ -82,10 +82,10 @@ npm run build
 cd ..
 
 # 2. 启动 Go 服务（默认监听 :8080）
-go run ./cmd/thunderweb
+go run ./cmd/webmail
 ```
 
-前端热更新开发模式：在一个终端运行 `go run ./cmd/thunderweb`，另一个终端在 `web/` 中运行 `npm run dev`（Vite 自动代理 `/api` 至 `localhost:8080`）。
+前端热更新开发模式：在一个终端运行 `go run ./cmd/webmail`，另一个终端在 `web/` 中运行 `npm run dev`（Vite 自动代理 `/api` 至 `localhost:8080`）。
 
 ## 快捷键
 

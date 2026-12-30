@@ -8,16 +8,17 @@ import (
 
 	"github.com/google/uuid"
 
-	"thunderweb/internal/db"
-	"thunderweb/internal/mail"
-	"thunderweb/internal/oauth"
-	"thunderweb/internal/provider"
+	"webmail/internal/db"
+	"webmail/internal/mail"
+	"webmail/internal/oauth"
+	"webmail/internal/provider"
 )
 
 func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
+	baseURL := s.resolvePublicURL(r)
 	presets := provider.Presets()
-	gmailCfg := s.OAuth.GetProviderConfig("gmail")
-	outlookCfg := s.OAuth.GetProviderConfig("outlook")
+	gmailCfg := s.OAuth.GetProviderConfig("gmail", baseURL)
+	outlookCfg := s.OAuth.GetProviderConfig("outlook", baseURL)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"presets": presets,
@@ -343,7 +344,7 @@ func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 	prov := r.PathValue("provider")
 	accountID := r.URL.Query().Get("accountId")
-	authURL, err := s.OAuth.StartAuth(prov, accountID)
+	authURL, err := s.OAuth.StartAuth(prov, accountID, s.resolvePublicURL(r))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

@@ -34,7 +34,7 @@ type Config struct {
 func Load() (*Config, error) {
 	port := envOr("PORT", "8080")
 	dataDir := envOr("DATA_DIR", "./data")
-	publicURL := strings.TrimRight(envOr("PUBLIC_URL", fmt.Sprintf("http://localhost:%s", port)), "/")
+	publicURL := strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/")
 	syncInterval := 180
 	if raw := os.Getenv("SYNC_INTERVAL_SECONDS"); raw != "" {
 		if v, err := strconv.Atoi(raw); err == nil && v >= 30 {

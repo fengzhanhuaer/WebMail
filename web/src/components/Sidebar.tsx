@@ -104,7 +104,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <Mail size={15} />
           </div>
-          <span className="font-bold text-[15px] tracking-tight">ThunderWeb</span>
+          <span className="font-bold text-[15px] tracking-tight">WebMail</span>
         </div>
         <button
           type="button"

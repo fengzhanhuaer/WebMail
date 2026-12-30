@@ -246,7 +246,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             </div>
 
             <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              授权后 ThunderWeb 将自动获取并加密保存 Refresh Token，通过标准 XOAUTH2 协议安全收发 IMAP / SMTP 邮件，无需保存账号密码。
+              授权后 WebMail 将自动获取并加密保存 Refresh Token，通过标准 XOAUTH2 协议安全收发 IMAP / SMTP 邮件，无需保存账号密码。
             </p>
 
             {!oauthReady && (

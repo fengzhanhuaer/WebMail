@@ -9,13 +9,13 @@ import (
 	"syscall"
 	"time"
 
-	thunderweb "thunderweb"
-	"thunderweb/internal/api"
-	"thunderweb/internal/config"
-	"thunderweb/internal/crypto"
-	"thunderweb/internal/db"
-	"thunderweb/internal/mail"
-	"thunderweb/internal/oauth"
+	webmail "webmail"
+	"webmail/internal/api"
+	"webmail/internal/config"
+	"webmail/internal/crypto"
+	"webmail/internal/db"
+	"webmail/internal/mail"
+	"webmail/internal/oauth"
 )
 
 func main() {
@@ -41,7 +41,7 @@ func main() {
 	syncer.Start()
 	defer syncer.Stop()
 
-	webFS, err := thunderweb.WebDistFS()
+	webFS, err := webmail.WebDistFS()
 	if err != nil {
 		log.Fatalf("load embedded web assets: %v", err)
 	}
@@ -66,7 +66,11 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("ThunderWeb listening on http://0.0.0.0:%s (Public URL: %s, DataDir: %s)", cfg.Port, cfg.PublicURL, cfg.DataDir)
+		pubInfo := cfg.PublicURL
+		if pubInfo == "" {
+			pubInfo = "auto (from reverse proxy / Host)"
+		}
+		log.Printf("WebMail listening on http://0.0.0.0:%s (Public URL: %s, DataDir: %s, MaxMailDB: %dMB)", cfg.Port, pubInfo, cfg.DataDir, cfg.MaxMailDBMB)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("http server error: %v", err)
 		}
@@ -76,7 +80,7 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
 
-	log.Println("Shutting down ThunderWeb...")
+	log.Println("Shutting down WebMail...")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(ctx)

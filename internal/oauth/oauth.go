@@ -18,9 +18,9 @@ import (
 	"github.com/emersion/go-sasl"
 	"golang.org/x/oauth2"
 
-	"thunderweb/internal/config"
-	"thunderweb/internal/crypto"
-	"thunderweb/internal/db"
+	"webmail/internal/config"
+	"webmail/internal/crypto"
+	"webmail/internal/db"
 )
 
 // ProviderConfig holds runtime OAuth2 app credentials for Gmail or Outlook.
@@ -36,6 +36,7 @@ type pendingState struct {
 	Provider     string
 	CodeVerifier string
 	AccountID    string // optional: re-authenticating an existing account
+	RedirectURI  string
 	ExpiresAt    time.Time
 }
 
@@ -59,8 +60,16 @@ func NewManager(cfg *config.Config, store *db.Store, vault *crypto.Vault) *Manag
 }
 
 // GetProviderConfig loads OAuth credentials from DB settings (decrypted) or falls back to env vars.
-func (m *Manager) GetProviderConfig(providerID string) ProviderConfig {
-	redirectURI := fmt.Sprintf("%s/api/oauth/%s/callback", m.cfg.PublicURL, providerID)
+// baseURL is derived from the current HTTP request (or PUBLIC_URL) so reverse proxies like Caddy work without manual config.
+func (m *Manager) GetProviderConfig(providerID, baseURL string) ProviderConfig {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(m.cfg.PublicURL), "/")
+	}
+	if base == "" {
+		base = fmt.Sprintf("http://localhost:%s", m.cfg.Port)
+	}
+	redirectURI := fmt.Sprintf("%s/api/oauth/%s/callback", base, providerID)
 	switch providerID {
 	case "gmail":
 		cid := m.getSettingOrEnv("oauth_google_client_id", m.cfg.GoogleClientID, false)
@@ -145,8 +154,8 @@ func (m *Manager) SaveProviderConfig(providerID, clientID, clientSecret, tenantI
 	return nil
 }
 
-func (m *Manager) oauth2Config(providerID string) (*oauth2.Config, error) {
-	pc := m.GetProviderConfig(providerID)
+func (m *Manager) oauth2Config(providerID, baseURL string) (*oauth2.Config, error) {
+	pc := m.GetProviderConfig(providerID, baseURL)
 	if !pc.Configured {
 		return nil, fmt.Errorf("%s OAuth 2.0 尚未配置，请先在「设置 → OAuth 2.0 配置」中填入 Client ID / Secret", providerID)
 	}
@@ -196,8 +205,8 @@ func (m *Manager) oauth2Config(providerID string) (*oauth2.Config, error) {
 }
 
 // StartAuth generates an authorization URL with state and PKCE challenge.
-func (m *Manager) StartAuth(providerID, accountID string) (string, error) {
-	oc, err := m.oauth2Config(providerID)
+func (m *Manager) StartAuth(providerID, accountID, baseURL string) (string, error) {
+	oc, err := m.oauth2Config(providerID, baseURL)
 	if err != nil {
 		return "", err
 	}
@@ -219,6 +228,7 @@ func (m *Manager) StartAuth(providerID, accountID string) (string, error) {
 		Provider:     providerID,
 		CodeVerifier: verifier,
 		AccountID:    accountID,
+		RedirectURI:  oc.RedirectURL,
 		ExpiresAt:    now.Add(10 * time.Minute),
 	}
 	m.mu.Unlock()
@@ -258,9 +268,12 @@ func (m *Manager) HandleCallback(ctx context.Context, providerID, state, code st
 		return nil, errors.New("OAuth state 无效或已过期，请重新发起授权")
 	}
 
-	oc, err := m.oauth2Config(providerID)
+	oc, err := m.oauth2Config(providerID, "")
 	if err != nil {
 		return nil, err
+	}
+	if st.RedirectURI != "" {
+		oc.RedirectURL = st.RedirectURI
 	}
 
 	tok, err := oc.Exchange(ctx, code, oauth2.SetAuthURLParam("code_verifier", st.CodeVerifier))
@@ -307,7 +320,7 @@ func (m *Manager) EnsureAccessToken(ctx context.Context, acc *db.Account) (strin
 		return "", errors.New("OAuth Refresh Token 缺失，请重新授权该账号")
 	}
 
-	oc, err := m.oauth2Config(acc.Provider)
+	oc, err := m.oauth2Config(acc.Provider, "")
 	if err != nil {
 		return "", err
 	}

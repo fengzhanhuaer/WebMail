@@ -121,7 +121,7 @@ func Presets() []Preset {
 			GuideSteps: []string{
 				"登录网页版 163 邮箱（mail.163.com），点击顶部「设置 → POP3/SMTP/IMAP」。",
 				"开启「IMAP/SMTP 服务」，按提示完成手机短信验证并复制 16 位客户端授权密码。",
-				"ThunderWeb 已内置 RFC 2971 IMAP ID 握手与 GB18030/GBK 编码解码，自动解决网易邮箱 Unsafe Login 报错与中文乱码。",
+				"WebMail 已内置 RFC 2971 IMAP ID 握手与 GB18030/GBK 编码解码，自动解决网易邮箱 Unsafe Login 报错与中文乱码。",
 				"若是 126.com 或 yeah.net 邮箱，只需将 IMAP/SMTP 主机中的 163 替换为 126 或 yeah 即可。",
 			},
 			HelpURL: "https://mail.163.com/",

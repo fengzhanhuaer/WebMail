@@ -385,7 +385,7 @@ export default function App() {
   if (authLoading) {
     return (
       <div className="h-screen flex items-center justify-center text-sm" style={{ color: 'var(--text-muted)' }}>
-        正在启动 ThunderWeb…
+        正在启动 WebMail…
       </div>
     );
   }

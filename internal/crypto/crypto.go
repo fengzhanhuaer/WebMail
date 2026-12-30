@@ -26,8 +26,8 @@ type Vault struct {
 
 // NewVault derives separate AES-256 and HMAC-SHA256 keys from the master key.
 func NewVault(masterKey string) *Vault {
-	aesSum := sha256.Sum256([]byte("thunderweb:aes:" + masterKey))
-	hmacSum := sha256.Sum256([]byte("thunderweb:hmac:" + masterKey))
+	aesSum := sha256.Sum256([]byte("webmail:aes:" + masterKey))
+	hmacSum := sha256.Sum256([]byte("webmail:hmac:" + masterKey))
 	return &Vault{
 		aesKey:  aesSum[:],
 		hmacKey: hmacSum[:],

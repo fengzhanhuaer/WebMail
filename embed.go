@@ -1,4 +1,4 @@
-package thunderweb
+package webmail
 
 import (
 	"embed"
