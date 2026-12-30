@@ -446,6 +446,22 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleReorderAccounts(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AccountIDs []string `json:"accountIds"`
+	}
+	if err := decodeJSON(r, &body); err != nil || len(body.AccountIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "请提供有效的账号排序列表")
+		return
+	}
+	if err := s.Store.ReorderAccounts(body.AccountIDs); err != nil {
+		writeError(w, http.StatusInternalServerError, "保存账号顺序失败: "+err.Error())
+		return
+	}
+	s.Syncer.Broadcast(mail.Event{Type: "accounts_changed"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) handleSyncAccount(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	acc, err := s.Store.GetAccount(id)

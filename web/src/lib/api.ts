@@ -109,6 +109,11 @@ export const api = {
     }),
   updateAccount: (id: string, payload: any) =>
     request<{ account: Account }>(`/api/accounts/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  reorderAccounts: (accountIds: string[]) =>
+    request<{ ok: boolean }>('/api/accounts/reorder', {
+      method: 'PUT',
+      body: JSON.stringify({ accountIds }),
+    }),
   deleteAccount: (id: string) => request<{ ok: boolean }>(`/api/accounts/${id}`, { method: 'DELETE' }),
   syncAccount: (id: string) => request<{ ok: boolean; started: boolean }>(`/api/accounts/${id}/sync`, { method: 'POST' }),
   syncAll: () => request<{ ok: boolean }>('/api/sync', { method: 'POST' }),

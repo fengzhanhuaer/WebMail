@@ -2,11 +2,14 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   Archive,
+  ArrowDown,
+  ArrowUp,
   BookUser,
   ChevronDown,
   ChevronRight,
   FileText,
   Folder as FolderIcon,
+  GripVertical,
   Inbox,
   LogOut,
   Mail,
@@ -37,6 +40,7 @@ interface SidebarProps {
   onSyncAll: () => void;
   onSyncAccount: (accountId: string) => void;
   onManageAccount: (account: Account) => void;
+  onReorderAccounts: (accountIds: string[]) => void;
   onDeleteAccount: (account: Account) => void;
   onOpenAddAccount: () => void;
   onOpenContacts: () => void;
@@ -93,6 +97,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSyncAll,
   onSyncAccount,
   onManageAccount,
+  onReorderAccounts,
   onDeleteAccount,
   onOpenAddAccount,
   onOpenContacts,
@@ -102,9 +107,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogout,
 }) => {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [reordering, setReordering] = useState(false);
 
   const toggleAccount = (id: string) => {
     setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const moveAccountByIndex = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= accounts.length || toIdx >= accounts.length) {
+      return;
+    }
+    const next = accounts.map((a) => a.id);
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    onReorderAccounts(next);
+  };
+
+  const handleDropOnAccount = (targetId: string) => {
+    if (!draggingId || draggingId === targetId) {
+      setDraggingId(null);
+      setDragOverId(null);
+      return;
+    }
+    const fromIdx = accounts.findIndex((a) => a.id === draggingId);
+    const toIdx = accounts.findIndex((a) => a.id === targetId);
+    moveAccountByIndex(fromIdx, toIdx);
+    setDraggingId(null);
+    setDragOverId(null);
   };
 
   return (
@@ -202,15 +233,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               邮箱账号 ({accounts.length})
             </span>
-            <button
-              type="button"
-              onClick={onOpenAddAccount}
-              title="添加邮箱账号"
-              className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
-              style={{ color: 'var(--accent)' }}
-            >
-              <Plus size={15} />
-            </button>
+            <div className="flex items-center gap-0.5">
+              {accounts.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setReordering((v) => !v)}
+                  title={reordering ? '完成排序' : '调整账号排列顺序（也可直接拖拽）'}
+                  className="px-1.5 py-0.5 rounded text-[10.5px] font-medium hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                  style={{
+                    color: reordering ? 'var(--accent)' : 'var(--text-muted)',
+                    background: reordering ? 'var(--accent-soft)' : 'transparent',
+                  }}
+                >
+                  {reordering ? '完成' : '排序'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenAddAccount}
+                title="添加邮箱账号"
+                className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                style={{ color: 'var(--accent)' }}
+              >
+                <Plus size={15} />
+              </button>
+            </div>
           </div>
 
           {accounts.length === 0 ? (
@@ -224,20 +271,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           ) : (
             <div className="space-y-1.5">
-              {accounts.map((acc) => {
+              {accounts.map((acc, idx) => {
                 const isCollapsed = !!collapsed[acc.id];
                 const visibleFolders = (acc.folders || []).filter((f) => f.role !== 'all');
+                const isDragOver = dragOverId === acc.id && draggingId !== acc.id;
                 return (
-                  <div key={acc.id}>
+                  <div
+                    key={acc.id}
+                    draggable={accounts.length > 1}
+                    onDragStart={(e) => {
+                      setDraggingId(acc.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', acc.id);
+                    }}
+                    onDragOver={(e) => {
+                      if (!draggingId || draggingId === acc.id) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      setDragOverId(acc.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverId === acc.id) setDragOverId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleDropOnAccount(acc.id);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingId(null);
+                      setDragOverId(null);
+                    }}
+                    className={draggingId === acc.id ? 'opacity-50' : ''}
+                    style={{
+                      borderTop: isDragOver ? '2px solid var(--accent)' : '2px solid transparent',
+                    }}
+                  >
                     <div className="group flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5">
-                      <button
-                        type="button"
-                        onClick={() => toggleAccount(acc.id)}
-                        className="p-0.5 cursor-pointer"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                      </button>
+                      {reordering ? (
+                        <span className="cursor-grab p-0.5" style={{ color: 'var(--text-muted)' }} title="拖拽调整顺序">
+                          <GripVertical size={13} />
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => toggleAccount(acc.id)}
+                          className="p-0.5 cursor-pointer"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                        </button>
+                      )}
                       <span
                         className="w-2.5 h-2.5 rounded-full shrink-0"
                         style={{ backgroundColor: acc.color }}
@@ -253,42 +336,69 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {acc.email}
                         </div>
                       </button>
-                      {acc.lastError && (
-                        <button
-                          type="button"
-                          onClick={() => onManageAccount(acc)}
-                          title={`同步异常: ${acc.lastError}（点击查看详情与重新授权）`}
-                          className="text-red-500 shrink-0 cursor-pointer"
-                        >
-                          <AlertCircle size={13} />
-                        </button>
+                      {reordering ? (
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveAccountByIndex(idx, idx - 1)}
+                            title="上移"
+                            className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer disabled:opacity-30"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === accounts.length - 1}
+                            onClick={() => moveAccountByIndex(idx, idx + 1)}
+                            title="下移"
+                            className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer disabled:opacity-30"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            <ArrowDown size={12} />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          {acc.lastError && (
+                            <button
+                              type="button"
+                              onClick={() => onManageAccount(acc)}
+                              title={`同步异常: ${acc.lastError}（点击查看详情与重新授权）`}
+                              className="text-red-500 shrink-0 cursor-pointer"
+                            >
+                              <AlertCircle size={13} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onManageAccount(acc)}
+                            title="账号设置、授权与存储容量"
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer transition-opacity"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            <SlidersHorizontal size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onSyncAccount(acc.id)}
+                            title="同步此账号"
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer transition-opacity"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            <RefreshCw size={12} className={acc.syncing ? 'animate-spin opacity-100 text-blue-500' : ''} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteAccount(acc)}
+                            title="移除此账号"
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-red-500/15 text-red-500 cursor-pointer transition-opacity"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => onManageAccount(acc)}
-                        title="账号设置、授权与存储容量"
-                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer transition-opacity"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        <SlidersHorizontal size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onSyncAccount(acc.id)}
-                        title="同步此账号"
-                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer transition-opacity"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        <RefreshCw size={12} className={acc.syncing ? 'animate-spin opacity-100 text-blue-500' : ''} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteAccount(acc)}
-                        title="移除此账号"
-                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-red-500/15 text-red-500 cursor-pointer transition-opacity"
-                      >
-                        <Trash2 size={12} />
-                      </button>
                     </div>
 
                     {!isCollapsed && (

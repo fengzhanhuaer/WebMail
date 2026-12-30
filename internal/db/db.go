@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 	last_sync_at DATETIME,
 	last_error TEXT NOT NULL DEFAULT '',
 	carddav_url TEXT NOT NULL DEFAULT '',
+	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -189,6 +190,7 @@ CREATE INDEX IF NOT EXISTS idx_contacts_name ON contacts(name);
 	}
 	// Idempotent schema upgrades for existing master.db files
 	_, _ = s.MasterDB.Exec(`ALTER TABLE accounts ADD COLUMN carddav_url TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.MasterDB.Exec(`ALTER TABLE accounts ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.MasterDB.Exec(`ALTER TABLE contacts ADD COLUMN account_id TEXT NOT NULL DEFAULT ''`)
 	return nil
 }

@@ -372,3 +372,32 @@ func TestSubdomainMatchingAndExtraction(t *testing.T) {
 		t.Fatalf("expected 2 remote URLs, got %v", urls)
 	}
 }
+
+func TestReorderAccountsPersistsOrder(t *testing.T) {
+	srv := newTestServer(t)
+	h := srv.Handler()
+	cookies := loginTestCookies(t, h)
+
+	a1 := seedTestAccount(t, srv, "outlook", "first@live.com")
+	a2 := seedTestAccount(t, srv, "gmail", "second@gmail.com")
+	a3 := seedTestAccount(t, srv, "qq", "third@qq.com")
+
+	body, _ := json.Marshal(map[string]any{"accountIds": []string{a3.ID, a1.ID, a2.ID}})
+	req := httptest.NewRequest(http.MethodPut, "/api/accounts/reorder", bytes.NewReader(body))
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reorder failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	accs, err := srv.Store.ListAccounts()
+	if err != nil {
+		t.Fatalf("list accounts: %v", err)
+	}
+	if len(accs) != 3 || accs[0].ID != a3.ID || accs[1].ID != a1.ID || accs[2].ID != a2.ID {
+		t.Fatalf("expected order [%s, %s, %s], got [%s, %s, %s]", a3.ID, a1.ID, a2.ID, accs[0].ID, accs[1].ID, accs[2].ID)
+	}
+}

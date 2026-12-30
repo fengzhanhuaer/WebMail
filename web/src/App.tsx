@@ -85,6 +85,7 @@ export default function App() {
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const loadingMoreRef = useRef(false);
+  const lastSyncRefreshRef = useRef(0);
 
   const showToast = useCallback((text: string, kind: 'info' | 'err' = 'info') => {
     setToast({ text, kind });
@@ -210,10 +211,10 @@ export default function App() {
   }, []);
 
   const loadMessages = useCallback(
-    async (offset = 0, append = false, preserveLoaded = false) => {
+    async (offset = 0, append = false, preserveLoaded = false, silent = false) => {
       if (append && loadingMoreRef.current) return;
       if (append) loadingMoreRef.current = true;
-      setListLoading(true);
+      if (!silent) setListLoading(true);
       try {
         const res = await api.listMessages({
           view: selection.kind === 'unified' ? selection.view : undefined,
@@ -239,10 +240,10 @@ export default function App() {
         });
         setTotalMessages(append && res.messages.length === 0 ? offset : res.total);
       } catch (err: any) {
-        showToast(err.message || '加载邮件列表失败', 'err');
+        if (!silent) showToast(err.message || '加载邮件列表失败', 'err');
       } finally {
         if (append) loadingMoreRef.current = false;
-        setListLoading(false);
+        if (!silent) setListLoading(false);
       }
     },
     [selection, debouncedSearch, filter, showToast]
@@ -279,11 +280,16 @@ export default function App() {
             prev.map((a) => (a.id === data.accountId ? { ...a, syncing: true } : a))
           );
         } else if (data.type === 'sync_progress') {
-          refreshAccountsAndCounts();
-          loadMessages(0, false, true);
+          const now = Date.now();
+          if (now - lastSyncRefreshRef.current >= 2500) {
+            lastSyncRefreshRef.current = now;
+            refreshAccountsAndCounts();
+            loadMessages(0, false, true, true);
+          }
         } else if (data.type === 'sync_complete') {
+          lastSyncRefreshRef.current = Date.now();
           refreshAccountsAndCounts();
-          loadMessages(0, false, true);
+          loadMessages(0, false, true, true);
           if (data.newCount > 0) {
             showToast(`同步完成，收到 ${data.newCount} 封新邮件`);
           }
@@ -512,6 +518,28 @@ export default function App() {
     }
   };
 
+  const handleReorderAccounts = async (accountIds: string[]) => {
+    // Optimistically reorder in UI immediately
+    setAccounts((prev) => {
+      const byId = new Map(prev.map((a) => [a.id, a]));
+      const ordered: Account[] = [];
+      for (const id of accountIds) {
+        const item = byId.get(id);
+        if (item) ordered.push(item);
+      }
+      for (const a of prev) {
+        if (!accountIds.includes(a.id)) ordered.push(a);
+      }
+      return ordered;
+    });
+    try {
+      await api.reorderAccounts(accountIds);
+    } catch (err: any) {
+      showToast(err.message || '保存账号顺序失败', 'err');
+      refreshAccountsAndCounts();
+    }
+  };
+
   const handleLogout = async () => {
     await api.authLogout();
     setAuthenticated(false);
@@ -565,6 +593,7 @@ export default function App() {
           showToast('正在后台同步邮箱…');
         }}
         onManageAccount={(acc) => setManagingAccount(acc)}
+        onReorderAccounts={handleReorderAccounts}
         onDeleteAccount={(acc) => setDeletingAccount(acc)}
         onOpenAddAccount={() => setAddAccountOpen(true)}
         onOpenContacts={() => setContactsOpen(true)}

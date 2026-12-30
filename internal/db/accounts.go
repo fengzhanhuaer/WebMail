@@ -32,6 +32,7 @@ type Account struct {
 	SyncEnabled     bool       `json:"syncEnabled"`
 	DBDir           string     `json:"dbDir"`
 	CardDAVURL      string     `json:"carddavUrl"`
+	SortOrder       int        `json:"sortOrder"`
 	LastSyncAt      *time.Time `json:"lastSyncAt,omitempty"`
 	LastError       string     `json:"lastError"`
 	CreatedAt       time.Time  `json:"createdAt"`
@@ -41,17 +42,23 @@ func (s *Store) CreateAccount(a *Account) error {
 	if a.DBDir == "" {
 		a.DBDir = MakeAccountDBDir(a.Provider, a.Email, a.ID)
 	}
+	if a.SortOrder == 0 {
+		var maxOrder int
+		if err := s.MasterDB.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM accounts`).Scan(&maxOrder); err == nil {
+			a.SortOrder = maxOrder + 1
+		}
+	}
 	_, err := s.MasterDB.Exec(`
 		INSERT INTO accounts (
 			id, provider, display_name, email, color, auth_method,
 			imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security,
 			username, password_enc, access_token_enc, refresh_token_enc, token_expiry,
-			requires_imap_id, sync_enabled, db_dir, carddav_url, last_error, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			requires_imap_id, sync_enabled, db_dir, carddav_url, sort_order, last_error, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Provider, a.DisplayName, a.Email, a.Color, a.AuthMethod,
 		a.IMAPHost, a.IMAPPort, a.IMAPSecurity, a.SMTPHost, a.SMTPPort, a.SMTPSecurity,
 		a.Username, a.PasswordEnc, a.AccessTokenEnc, a.RefreshTokenEnc, a.TokenExpiry,
-		boolToInt(a.RequiresIMAPID), boolToInt(a.SyncEnabled), a.DBDir, a.CardDAVURL, a.LastError, a.CreatedAt.UTC(),
+		boolToInt(a.RequiresIMAPID), boolToInt(a.SyncEnabled), a.DBDir, a.CardDAVURL, a.SortOrder, a.LastError, a.CreatedAt.UTC(),
 	)
 	if err != nil {
 		return err
@@ -112,12 +119,28 @@ func (s *Store) DeleteAccount(id string) error {
 	return nil
 }
 
+// ReorderAccounts updates sort_order for the supplied account IDs in order.
+func (s *Store) ReorderAccounts(ids []string) error {
+	tx, err := s.MasterDB.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for idx, id := range ids {
+		if _, err := tx.Exec(`UPDATE accounts SET sort_order = ? WHERE id = ?`, idx+1, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) GetAccount(id string) (*Account, error) {
 	row := s.MasterDB.QueryRow(`
 		SELECT id, provider, display_name, email, color, auth_method,
 			imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security,
 			username, password_enc, access_token_enc, refresh_token_enc, token_expiry,
-			requires_imap_id, sync_enabled, db_dir, carddav_url, last_sync_at, last_error, created_at
+			requires_imap_id, sync_enabled, db_dir, carddav_url, sort_order, last_sync_at, last_error, created_at
 		FROM accounts WHERE id = ?`, id)
 	a, err := scanAccount(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -131,7 +154,7 @@ func (s *Store) FindAccountByEmailAndProvider(email, provider string) (*Account,
 		SELECT id, provider, display_name, email, color, auth_method,
 			imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security,
 			username, password_enc, access_token_enc, refresh_token_enc, token_expiry,
-			requires_imap_id, sync_enabled, db_dir, carddav_url, last_sync_at, last_error, created_at
+			requires_imap_id, sync_enabled, db_dir, carddav_url, sort_order, last_sync_at, last_error, created_at
 		FROM accounts WHERE lower(email) = lower(?) AND provider = ? LIMIT 1`, email, provider)
 	a, err := scanAccount(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -145,8 +168,8 @@ func (s *Store) ListAccounts() ([]*Account, error) {
 		SELECT id, provider, display_name, email, color, auth_method,
 			imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security,
 			username, password_enc, access_token_enc, refresh_token_enc, token_expiry,
-			requires_imap_id, sync_enabled, db_dir, carddav_url, last_sync_at, last_error, created_at
-		FROM accounts ORDER BY created_at ASC`)
+			requires_imap_id, sync_enabled, db_dir, carddav_url, sort_order, last_sync_at, last_error, created_at
+		FROM accounts ORDER BY sort_order ASC, created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +198,7 @@ func scanAccount(sc scanner) (*Account, error) {
 		&a.ID, &a.Provider, &a.DisplayName, &a.Email, &a.Color, &a.AuthMethod,
 		&a.IMAPHost, &a.IMAPPort, &a.IMAPSecurity, &a.SMTPHost, &a.SMTPPort, &a.SMTPSecurity,
 		&a.Username, &a.PasswordEnc, &a.AccessTokenEnc, &a.RefreshTokenEnc, &tokenExp,
-		&reqID, &syncEn, &a.DBDir, &a.CardDAVURL, &lastSync, &a.LastError, &a.CreatedAt,
+		&reqID, &syncEn, &a.DBDir, &a.CardDAVURL, &a.SortOrder, &lastSync, &a.LastError, &a.CreatedAt,
 	)
 	if err != nil {
 		return nil, err
