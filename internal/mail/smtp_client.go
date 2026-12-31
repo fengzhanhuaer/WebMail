@@ -60,6 +60,28 @@ func (s *ClientService) SendMail(ctx context.Context, acc *db.Account, req Compo
 		return fmt.Errorf("构建邮件内容失败: %w", err)
 	}
 
+	// If this Outlook account uses Microsoft Graph Mail API, send directly via Graph /me/sendMail.
+	if acc.Provider == "outlook" && acc.AuthMethod == "oauth2" && s.Store != nil && s.Store.AccountUsesGraphMail(acc.ID) {
+		if err := s.SendMailViaGraph(ctx, acc, raw); err != nil {
+			return fmt.Errorf("Microsoft Graph 发信失败: %w", err)
+		}
+		return nil
+	}
+
+	if err := s.sendViaSMTP(ctx, acc, allRecipients, raw); err != nil {
+		// Automatic Microsoft Graph fallback if Outlook SMTP XOAUTH2 fails
+		if acc.Provider == "outlook" && acc.AuthMethod == "oauth2" {
+			if graphErr := s.SendMailViaGraph(ctx, acc, raw); graphErr == nil {
+				return nil
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *ClientService) sendViaSMTP(ctx context.Context, acc *db.Account, allRecipients []string, raw []byte) error {
+
 	addr := fmt.Sprintf("%s:%d", acc.SMTPHost, acc.SMTPPort)
 	tlsCfg := &tls.Config{ServerName: acc.SMTPHost, MinVersion: tls.VersionTLS12}
 	dialer := &net.Dialer{Timeout: 20 * time.Second}

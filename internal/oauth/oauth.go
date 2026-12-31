@@ -44,23 +44,45 @@ type pendingState struct {
 	ExpiresAt    time.Time
 }
 
+type cachedGraphToken struct {
+	AccessToken string
+	ExpiresAt   time.Time
+}
+
 // Manager coordinates OAuth 2.0 authorization flows and token refreshes.
 type Manager struct {
 	cfg   *config.Config
 	store *db.Store
 	vault *crypto.Vault
 
-	mu     sync.Mutex
-	states map[string]pendingState
+	mu         sync.Mutex
+	states     map[string]pendingState
+	graphCache map[string]cachedGraphToken
 }
 
 func NewManager(cfg *config.Config, store *db.Store, vault *crypto.Vault) *Manager {
 	return &Manager{
-		cfg:    cfg,
-		store:  store,
-		vault:  vault,
-		states: make(map[string]pendingState),
+		cfg:        cfg,
+		store:      store,
+		vault:      vault,
+		states:     make(map[string]pendingState),
+		graphCache: make(map[string]cachedGraphToken),
 	}
+}
+
+// InvalidateGraphCache clears cached Microsoft Graph access tokens for an account (e.g. after re-auth).
+func (m *Manager) InvalidateGraphCache(accountID string) {
+	if accountID == "" {
+		return
+	}
+	prefix := accountID + "|"
+	m.mu.Lock()
+	for k := range m.graphCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(m.graphCache, k)
+		}
+	}
+	m.mu.Unlock()
 }
 
 // GetProviderConfig loads OAuth credentials from DB settings (decrypted) or falls back to env vars.
@@ -258,9 +280,13 @@ func (m *Manager) StartAuth(providerID, accountID, baseURL string) (string, erro
 	if providerID == "gmail" {
 		opts = append(opts, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "select_account consent"))
 	} else if providerID == "outlook" {
-		// Request multi-resource consent (IMAP/SMTP + Microsoft Graph Contacts.Read) at authorize time.
+		// Request multi-resource consent (IMAP/SMTP + Microsoft Graph Contacts & Mail fallback) at authorize time.
 		// Entra ID issues a refresh token valid for both resources, while the initial access token covers Outlook mail.
-		fullScopes := append(append([]string{}, oc.Scopes...), "https://graph.microsoft.com/Contacts.Read")
+		fullScopes := append(append([]string{}, oc.Scopes...),
+			"https://graph.microsoft.com/Contacts.Read",
+			"https://graph.microsoft.com/Mail.ReadWrite",
+			"https://graph.microsoft.com/Mail.Send",
+		)
 		opts = append(opts,
 			oauth2.SetAuthURLParam("prompt", "select_account"),
 			oauth2.SetAuthURLParam("scope", strings.Join(fullScopes, " ")),
@@ -499,6 +525,15 @@ func (m *Manager) EnsureGraphAccessToken(ctx context.Context, acc *db.Account, g
 	if len(graphScopes) == 0 {
 		graphScopes = []string{"https://graph.microsoft.com/Contacts.Read"}
 	}
+	scopeStr := strings.Join(graphScopes, " ")
+	cacheKey := acc.ID + "|" + scopeStr
+
+	m.mu.Lock()
+	if cached, ok := m.graphCache[cacheKey]; ok && cached.AccessToken != "" && time.Until(cached.ExpiresAt) > 3*time.Minute {
+		m.mu.Unlock()
+		return cached.AccessToken, nil
+	}
+	m.mu.Unlock()
 
 	form := url.Values{}
 	form.Set("client_id", oc.ClientID)
@@ -507,7 +542,7 @@ func (m *Manager) EnsureGraphAccessToken(ctx context.Context, acc *db.Account, g
 	}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", refreshToken)
-	form.Set("scope", "offline_access "+strings.Join(graphScopes, " "))
+	form.Set("scope", "offline_access "+scopeStr)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, oc.Endpoint.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -515,7 +550,10 @@ func (m *Manager) EnsureGraphAccessToken(ctx context.Context, acc *db.Account, g
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client, _ := ctx.Value(oauth2.HTTPClient).(*http.Client)
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Second}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("请求 Microsoft Graph Token 失败: %w", err)
@@ -526,6 +564,7 @@ func (m *Manager) EnsureGraphAccessToken(ctx context.Context, acc *db.Account, g
 	var tokResp struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
 		Error        string `json:"error"`
 		ErrorDesc    string `json:"error_description"`
 	}
@@ -539,7 +578,7 @@ func (m *Manager) EnsureGraphAccessToken(ctx context.Context, acc *db.Account, g
 		if msg == "" {
 			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		return "", fmt.Errorf("获取 Microsoft Graph 通讯录授权失败（可能需要重新授权以授予 Contacts.Read 权限）: %s", msg)
+		return "", fmt.Errorf("获取 Microsoft Graph 授权失败（请对该 Outlook 账号点击「重新授权」以授予所需 Graph 权限）: %s", msg)
 	}
 
 	// Persist rotated refresh token if Microsoft returned a new one
@@ -553,6 +592,18 @@ func (m *Manager) EnsureGraphAccessToken(ctx context.Context, acc *db.Account, g
 			acc.RefreshTokenEnc = refEnc
 		}
 	}
+
+	graphExpiry := time.Now().Add(50 * time.Minute)
+	if tokResp.ExpiresIn > 0 {
+		graphExpiry = time.Now().Add(time.Duration(tokResp.ExpiresIn) * time.Second)
+	}
+	m.mu.Lock()
+	m.graphCache[cacheKey] = cachedGraphToken{
+		AccessToken: tokResp.AccessToken,
+		ExpiresAt:   graphExpiry,
+	}
+	m.mu.Unlock()
+
 	return tokResp.AccessToken, nil
 }
 

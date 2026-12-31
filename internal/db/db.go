@@ -254,6 +254,14 @@ CREATE TABLE IF NOT EXISTS remote_image_cache (
 );
 
 CREATE INDEX IF NOT EXISTS idx_remote_image_cache_domain ON remote_image_cache(domain);
+
+CREATE TABLE IF NOT EXISTS graph_messages (
+	folder_id TEXT NOT NULL,
+	uid INTEGER NOT NULL,
+	graph_id TEXT NOT NULL,
+	PRIMARY KEY (folder_id, uid),
+	UNIQUE (folder_id, graph_id)
+);
 `
 	if _, err := mdb.Exec(schema); err != nil {
 		return err

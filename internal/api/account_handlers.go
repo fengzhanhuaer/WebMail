@@ -655,6 +655,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	applog.Info("oauth", "OAuth 2.0 授权成功: "+res.Email, "provider="+prov)
+	s.OAuth.InvalidateGraphCache(targetID)
 	s.Syncer.Broadcast(mail.Event{Type: "accounts_changed", AccountID: targetID})
 	s.Syncer.TriggerAccountSync(targetID)
 

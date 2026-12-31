@@ -61,8 +61,10 @@ func TestOutlookOAuthUsesSingleRequestAuthStyleInParamsAndSingleResourceScope(t 
 	}
 	authScope := parsedAuth.Query().Get("scope")
 	if !strings.Contains(authScope, "https://outlook.office.com/IMAP.AccessAsUser.All") ||
-		!strings.Contains(authScope, "https://graph.microsoft.com/Contacts.Read") {
-		t.Fatalf("expected multi-resource scope in authorize URL, got %q", authScope)
+		!strings.Contains(authScope, "https://graph.microsoft.com/Contacts.Read") ||
+		!strings.Contains(authScope, "https://graph.microsoft.com/Mail.ReadWrite") ||
+		!strings.Contains(authScope, "https://graph.microsoft.com/Mail.Send") {
+		t.Fatalf("expected multi-resource scope (IMAP + Graph Contacts/Mail) in authorize URL, got %q", authScope)
 	}
 	state := parsedAuth.Query().Get("state")
 	if state == "" {

@@ -295,13 +295,27 @@ func safeCloseIMAP(c *imapclient.Client) {
 }
 
 // TestConnection verifies IMAP login (and mailbox listing) for a candidate account.
+// For Outlook OAuth2 accounts blocked on Exchange IMAP4, it automatically verifies Microsoft Graph Mail API.
 func (s *ClientService) TestConnection(ctx context.Context, acc *db.Account) error {
+	if acc.Provider == "outlook" && acc.AuthMethod == "oauth2" && acc.ID != "" && s.Store.AccountUsesGraphMail(acc.ID) {
+		applog.Info("imap", fmt.Sprintf("通过 Microsoft Graph Mail API 验证连接: %s", acc.Email))
+		return s.TestGraphMailConnection(ctx, acc)
+	}
 	applog.Info("imap", fmt.Sprintf("开始验证 IMAP 连接: %s (%s:%d)", acc.Email, acc.IMAPHost, acc.IMAPPort))
 	trace := &redactedIMAPTrace{}
 	c, err := s.connectIMAPWithDebug(ctx, acc, trace)
 	if err != nil {
 		if wire := trace.String(); wire != "" {
 			applog.Warn("imap", "IMAP 握手诊断记录: "+acc.Email, wire)
+		}
+		if acc.Provider == "outlook" && acc.AuthMethod == "oauth2" && isTransientOutlookIMAPAuthErr(err) {
+			applog.Info("imap", "Outlook IMAP 被微软拒绝，自动尝试 Microsoft Graph Mail API 兜底连接: "+acc.Email)
+			if graphErr := s.TestGraphMailConnection(ctx, acc); graphErr == nil {
+				applog.Info("imap", "Microsoft Graph Mail API 连接验证成功: "+acc.Email)
+				return nil
+			} else {
+				return fmt.Errorf("微软 IMAP 被拒，自动切换 Microsoft Graph 兜底失败（请对此账号点击「重新授权」授予邮件读写权限 Mail.ReadWrite / Mail.Send）: %w", graphErr)
+			}
 		}
 		return err
 	}
@@ -332,8 +346,37 @@ func (s *ClientService) TestConnection(ctx context.Context, acc *db.Account) err
 // SyncAccount syncs folder list and all missing historical/new messages for a single account.
 // If onProgress is non-nil, it is invoked after each fetched batch so the UI updates live.
 func (s *ClientService) SyncAccount(ctx context.Context, acc *db.Account, onProgress func(fetched int)) (int, error) {
+	// If this Outlook account already uses Microsoft Graph Mail API, sync directly over HTTPS
+	// without wasting retries on blocked Exchange IMAP4 proxy nodes.
+	if acc.Provider == "outlook" && acc.AuthMethod == "oauth2" && s.Store.AccountUsesGraphMail(acc.ID) {
+		n, err := s.SyncAccountViaGraph(ctx, acc, onProgress)
+		if err != nil && !IsRateLimitError(err) {
+			_ = s.Store.UpdateAccountSyncStatus(acc.ID, nil, err.Error())
+		}
+		return n, err
+	}
+
 	c, err := s.ConnectIMAP(ctx, acc)
 	if err != nil {
+		// Automatic Microsoft Graph Mail API fallback for Outlook OAuth2 accounts when Exchange IMAP4
+		// rejects session binding ("NO User is authenticated but not connected.") and no IMAP folders exist yet.
+		if acc.Provider == "outlook" && acc.AuthMethod == "oauth2" && isTransientOutlookIMAPAuthErr(err) {
+			existingFolders, _ := s.Store.ListFolders(acc.ID)
+			if len(existingFolders) == 0 {
+				applog.Warn("sync", fmt.Sprintf("Outlook IMAP 被微软后端拒绝 (%s)，自动切换 Microsoft Graph Mail API 同步", acc.Email), err.Error())
+				n, graphErr := s.SyncAccountViaGraph(ctx, acc, onProgress)
+				if graphErr == nil {
+					applog.Info("sync", fmt.Sprintf("已自动通过 Microsoft Graph Mail API 完成 %s 同步（拉取 %d 封）", acc.Email, n))
+					return n, nil
+				}
+				if IsRateLimitError(graphErr) {
+					return n, graphErr
+				}
+				fallbackErr := fmt.Errorf("微软 IMAP 被拒且尚未授予 Graph 邮件权限：请点击此账号「重新授权」授予 Mail.ReadWrite / Mail.Send 权限，即可自动绕过微软 IMAP 限制（详情: %v）", graphErr)
+				_ = s.Store.UpdateAccountSyncStatus(acc.ID, nil, fallbackErr.Error())
+				return 0, fallbackErr
+			}
+		}
 		_ = s.Store.UpdateAccountSyncStatus(acc.ID, nil, err.Error())
 		return 0, err
 	}
@@ -702,8 +745,11 @@ func (s *ClientService) fetchUIDChunk(
 	return fetchedCount, maxUID, nil
 }
 
-// SetRemoteFlags syncs \Seen or \Flagged changes back to the IMAP server.
+// SetRemoteFlags syncs \Seen or \Flagged changes back to the IMAP server (or Microsoft Graph).
 func (s *ClientService) SetRemoteFlags(ctx context.Context, acc *db.Account, folder *db.Folder, uid uint32, isSeen, isFlagged *bool) error {
+	if isGraphFolder(folder) {
+		return s.SetGraphMessageFlags(ctx, acc, folder, uid, isSeen, isFlagged)
+	}
 	c, err := s.ConnectIMAP(ctx, acc)
 	if err != nil {
 		return err
@@ -738,8 +784,11 @@ func (s *ClientService) SetRemoteFlags(ctx context.Context, acc *db.Account, fol
 	return nil
 }
 
-// MoveRemoteMessage moves a message between folders on the IMAP server.
+// MoveRemoteMessage moves a message between folders on the IMAP server (or Microsoft Graph).
 func (s *ClientService) MoveRemoteMessage(ctx context.Context, acc *db.Account, srcFolder, dstFolder *db.Folder, uid uint32) error {
+	if isGraphFolder(srcFolder) && isGraphFolder(dstFolder) {
+		return s.MoveGraphMessage(ctx, acc, srcFolder, dstFolder, uid)
+	}
 	c, err := s.ConnectIMAP(ctx, acc)
 	if err != nil {
 		return err
@@ -764,8 +813,11 @@ func (s *ClientService) MoveRemoteMessage(ctx context.Context, acc *db.Account, 
 	return nil
 }
 
-// DeleteRemoteMessage deletes a message permanently from the IMAP folder.
+// DeleteRemoteMessage deletes a message permanently from the IMAP folder (or Microsoft Graph).
 func (s *ClientService) DeleteRemoteMessage(ctx context.Context, acc *db.Account, folder *db.Folder, uid uint32) error {
+	if isGraphFolder(folder) {
+		return s.DeleteGraphMessage(ctx, acc, folder, uid)
+	}
 	c, err := s.ConnectIMAP(ctx, acc)
 	if err != nil {
 		return err
