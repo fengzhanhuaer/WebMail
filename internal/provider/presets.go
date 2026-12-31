@@ -1,5 +1,7 @@
 package provider
 
+import "strings"
+
 // AuthMethod defines how an email account authenticates with IMAP/SMTP.
 type AuthMethod string
 
@@ -93,6 +95,7 @@ func Presets() []Preset {
 			SMTPHost:     "smtp.qq.com",
 			SMTPPort:     465,
 			SMTPSecurity: SecurityTLS,
+			CardDAVURL:   "https://dav.qq.com/",
 			AuthMethods:  []AuthMethod{AuthPassword},
 			DefaultAuth:  AuthPassword,
 			GuideTitle:   "QQ 邮箱授权码获取步骤",
@@ -115,6 +118,7 @@ func Presets() []Preset {
 			SMTPHost:       "smtp.163.com",
 			SMTPPort:       465,
 			SMTPSecurity:   SecurityTLS,
+			CardDAVURL:     "https://carddav.163.com/",
 			AuthMethods:    []AuthMethod{AuthPassword},
 			DefaultAuth:    AuthPassword,
 			RequiresIMAPID: true,
@@ -182,4 +186,69 @@ func FindPreset(id string) *Preset {
 		}
 	}
 	return nil
+}
+
+// DefaultCardDAVURL returns the well-known default CardDAV URL for major consumer and
+// enterprise email providers based on provider ID, IMAP host, or email domain.
+// Returns "" for OAuth-native API providers (Gmail / Outlook) or unknown custom servers.
+func DefaultCardDAVURL(providerID, imapHost, email string) string {
+	host := strings.ToLower(strings.TrimSpace(imapHost))
+	mailAddr := strings.ToLower(strings.TrimSpace(email))
+	dom := ""
+	if parts := strings.Split(mailAddr, "@"); len(parts) == 2 {
+		dom = parts[1]
+	}
+
+	// NetEase Enterprise Mail (East China vs North China)
+	if strings.Contains(host, "hz.qiye.163.com") {
+		return "https://contactshz.qiye.163.com/"
+	}
+	if providerID == "qiye163" || strings.Contains(host, "qiye.163.com") {
+		return "https://contacts.qiye.163.com/"
+	}
+
+	// Tencent Enterprise Mail (Exmail / WeCom Mail)
+	if strings.Contains(host, "exmail.qq.com") {
+		return "https://dav.exmail.qq.com/carddav/"
+	}
+
+	// QQ Mail / Foxmail
+	if providerID == "qq" || strings.Contains(host, "qq.com") || dom == "qq.com" || dom == "foxmail.com" {
+		return "https://dav.qq.com/"
+	}
+
+	// Alibaba / Aliyun Enterprise Mail
+	if strings.Contains(host, "mxhichina.com") || strings.Contains(host, "qiye.aliyun.com") || strings.Contains(host, "aliyun.com") {
+		return "https://carddav.mxhichina.com/"
+	}
+
+	// Feishu / Lark Mail
+	if strings.Contains(host, "feishu.cn") || strings.Contains(host, "larksuite.com") {
+		return "https://dav.feishu.cn/carddav/"
+	}
+
+	// Apple iCloud
+	if strings.Contains(host, "mail.me.com") || dom == "icloud.com" || dom == "me.com" || dom == "mac.com" {
+		return "https://contacts.icloud.com/"
+	}
+
+	// Fastmail
+	if strings.Contains(host, "fastmail.com") || dom == "fastmail.com" {
+		return "https://carddav.fastmail.com/"
+	}
+
+	// Zoho Mail
+	if strings.Contains(host, "zoho.com.cn") {
+		return "https://contacts.zoho.com.cn/carddav/"
+	}
+	if strings.Contains(host, "zoho.com") || strings.Contains(host, "zoho.eu") {
+		return "https://contacts.zoho.com/carddav/"
+	}
+
+	// NetEase personal 163 / 126 / yeah.net
+	if providerID == "163" || strings.Contains(host, "163.com") || strings.Contains(host, "126.com") || strings.Contains(host, "yeah.net") {
+		return "https://carddav.163.com/"
+	}
+
+	return ""
 }

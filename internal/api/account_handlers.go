@@ -32,9 +32,10 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 
 type accountWithFolders struct {
 	*db.Account
-	Syncing bool           `json:"syncing"`
-	Folders []*db.Folder   `json:"folders"`
-	Shards  []db.ShardInfo `json:"shards"`
+	DefaultCardDAVURL string         `json:"defaultCarddavUrl,omitempty"`
+	Syncing           bool           `json:"syncing"`
+	Folders           []*db.Folder   `json:"folders"`
+	Shards            []db.ShardInfo `json:"shards"`
 }
 
 func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
@@ -64,10 +65,11 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 			shards = []db.ShardInfo{}
 		}
 		out = append(out, accountWithFolders{
-			Account: a,
-			Syncing: s.Syncer.IsSyncing(a.ID),
-			Folders: fs,
-			Shards:  shards,
+			Account:           a,
+			DefaultCardDAVURL: provider.DefaultCardDAVURL(a.Provider, a.IMAPHost, a.Email),
+			Syncing:           s.Syncer.IsSyncing(a.ID),
+			Folders:           fs,
+			Shards:            shards,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": out})
@@ -175,6 +177,9 @@ func (s *Server) buildCandidateAccount(p accountPayload) (*db.Account, error) {
 	carddavURL := ""
 	if p.CardDAVURL != nil {
 		carddavURL = strings.TrimSpace(*p.CardDAVURL)
+	}
+	if carddavURL == "" {
+		carddavURL = provider.DefaultCardDAVURL(p.Provider, imapHost, email)
 	}
 	if carddavURL == "" && preset != nil && preset.CardDAVURL != "" {
 		carddavURL = preset.CardDAVURL
@@ -371,13 +376,14 @@ func (s *Server) handleGetAccountStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"account":         acc,
-		"syncing":         s.Syncer.IsSyncing(acc.ID),
-		"oauthSupported":  oauthSupported,
-		"oauthConfigured": oauthConfigured,
-		"hasRefreshToken": acc.RefreshTokenEnc != "",
-		"storage":         storage,
-		"summary":         summary,
+		"account":           acc,
+		"syncing":           s.Syncer.IsSyncing(acc.ID),
+		"oauthSupported":    oauthSupported,
+		"oauthConfigured":   oauthConfigured,
+		"hasRefreshToken":   acc.RefreshTokenEnc != "",
+		"defaultCarddavUrl": provider.DefaultCardDAVURL(acc.Provider, acc.IMAPHost, acc.Email),
+		"storage":           storage,
+		"summary":           summary,
 	})
 }
 

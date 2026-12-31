@@ -3,8 +3,10 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 
 	"webmail/internal/db"
 	"webmail/internal/mail"
+	"webmail/internal/provider"
 )
 
 func TestSyncRemoteContactsGoogleGraphAndCardDAV(t *testing.T) {
@@ -304,5 +307,172 @@ END:VCARD</C:address-data>
 	res := srv.Mail.SyncRemoteContacts(t.Context(), acc)
 	if !res.OK || res.Added != 1 {
 		t.Fatalf("expected 301-redirected PROPFIND CardDAV sync to succeed, got %+v", res)
+	}
+}
+
+func TestDefaultCardDAVURLPresets(t *testing.T) {
+	cases := []struct {
+		providerID string
+		imapHost   string
+		email      string
+		want       string
+	}{
+		{"qiye163", "imap.qiye.163.com", "alice@company.cn", "https://contacts.qiye.163.com/"},
+		{"qiye163", "imaphz.qiye.163.com", "alice@company.cn", "https://contactshz.qiye.163.com/"},
+		{"163", "imap.qiye.163.com", "alice@company.cn", "https://contacts.qiye.163.com/"},
+		{"custom", "imap.exmail.qq.com", "bob@corp.com", "https://dav.exmail.qq.com/carddav/"},
+		{"qq", "imap.qq.com", "12345@qq.com", "https://dav.qq.com/"},
+		{"custom", "imap.qq.com", "bob@foxmail.com", "https://dav.qq.com/"},
+		{"custom", "imap.qiye.aliyun.com", "bob@ali.cn", "https://carddav.mxhichina.com/"},
+		{"custom", "imap.feishu.cn", "bob@lark.cn", "https://dav.feishu.cn/carddav/"},
+		{"custom", "imap.mail.me.com", "bob@icloud.com", "https://contacts.icloud.com/"},
+		{"custom", "imap.fastmail.com", "bob@fastmail.com", "https://carddav.fastmail.com/"},
+		{"custom", "imap.zoho.com.cn", "bob@zoho.cn", "https://contacts.zoho.com.cn/carddav/"},
+		{"custom", "imap.zoho.com", "bob@zoho.com", "https://contacts.zoho.com/carddav/"},
+		{"163", "imap.163.com", "bob@163.com", "https://carddav.163.com/"},
+		{"gmail", "imap.gmail.com", "bob@gmail.com", ""},
+		{"outlook", "outlook.office365.com", "bob@live.com", ""},
+		{"custom", "mail.unknown-corp.example", "bob@unknown-corp.example", ""},
+	}
+	for _, tc := range cases {
+		got := provider.DefaultCardDAVURL(tc.providerID, tc.imapHost, tc.email)
+		if got != tc.want {
+			t.Errorf("DefaultCardDAVURL(%q, %q, %q) = %q, want %q", tc.providerID, tc.imapHost, tc.email, got, tc.want)
+		}
+	}
+}
+
+func TestCardDAVFallbackPropfindMultigetAndGet(t *testing.T) {
+	// Simulates a CardDAV server (like NetEase / Apple) where:
+	// - REPORT addressbook-query returns 207 with 0 address-data entries
+	// - PROPFIND Depth:1 returns card hrefs
+	// - Book 1 succeeds via REPORT addressbook-multiget
+	// - Book 2 returns 0 on multiget and succeeds via GET .vcf
+	davSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		bodyStr := string(bodyBytes)
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+
+		switch {
+		case r.Method == "PROPFIND" && r.URL.Path == "/.well-known/carddav":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/.well-known/carddav</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:addressbook-home-set>
+          <D:href>/home/personal/</D:href>
+          <D:href>/home/corp/</D:href>
+        </C:addressbook-home-set>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "PROPFIND" && r.URL.Path == "/home/personal/":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/home/personal/contacts/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>个人通讯录</D:displayname>
+        <D:resourcetype><D:collection/><C:addressbook/></D:resourcetype>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "PROPFIND" && r.URL.Path == "/home/corp/":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/home/corp/gal/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>企业通讯录</D:displayname>
+        <D:resourcetype><D:collection/><C:addressbook/></D:resourcetype>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "REPORT" && strings.Contains(bodyStr, "addressbook-query"):
+			// Return empty multistatus to force PROPFIND + multiget/GET fallback
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"/>`))
+		case r.Method == "PROPFIND" && r.URL.Path == "/home/personal/contacts/":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/home/personal/contacts/</D:href>
+    <D:propstat><D:prop><D:resourcetype><D:collection/><C:addressbook/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/home/personal/contacts/c1.vcf</D:href>
+    <D:propstat><D:prop><D:getetag>"1"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "REPORT" && r.URL.Path == "/home/personal/contacts/" && strings.Contains(bodyStr, "addressbook-multiget"):
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/home/personal/contacts/c1.vcf</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:address-data>BEGIN:VCARD
+VERSION:3.0
+FN:王小明
+EMAIL:wangxm@ieslab.cn
+END:VCARD</C:address-data>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "PROPFIND" && r.URL.Path == "/home/corp/gal/":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/home/corp/gal/c2.vcf</D:href>
+    <D:propstat><D:prop><D:getetag>"2"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "REPORT" && r.URL.Path == "/home/corp/gal/" && strings.Contains(bodyStr, "addressbook-multiget"):
+			// Force GET .vcf fallback
+			w.WriteHeader(http.StatusNotImplemented)
+		case r.Method == "GET" && r.URL.Path == "/home/corp/gal/c2.vcf":
+			w.Header().Set("Content-Type", "text/vcard; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:李华\r\nEMAIL:lihua@ieslab.cn\r\nEND:VCARD\r\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer davSrv.Close()
+
+	srv := newTestServer(t)
+	srv.Mail.ContactsHTTPClient = davSrv.Client()
+	passEnc, _ := srv.Vault.Encrypt("secret")
+	acc := &db.Account{
+		ID: uuid.NewString(), Provider: "qiye163", DisplayName: "企业邮", Email: "user@ieslab.cn",
+		Color: "#C8161D", AuthMethod: "password", IMAPHost: "imap.qiye.163.com", IMAPPort: 993, IMAPSecurity: "tls",
+		SMTPHost: "smtp.qiye.163.com", SMTPPort: 465, SMTPSecurity: "tls", Username: "user@ieslab.cn",
+		PasswordEnc: passEnc, CardDAVURL: davSrv.URL, SyncEnabled: true, CreatedAt: time.Now().UTC(),
+	}
+	if err := srv.Store.CreateAccount(acc); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	res := srv.Mail.SyncRemoteContacts(t.Context(), acc)
+	if !res.OK || res.Added != 2 {
+		t.Fatalf("expected PROPFIND + multiget + GET fallback to add 2 contacts, got %+v", res)
 	}
 }

@@ -74,6 +74,12 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
     try {
       const res = await api.getAccountStats(accId);
       setStats(res);
+      const isNativeOAuthContacts =
+        res.account.authMethod === 'oauth2' &&
+        (res.account.provider === 'gmail' || res.account.provider === 'outlook');
+      if (!isNativeOAuthContacts && !res.account.carddavUrl && res.defaultCarddavUrl) {
+        setCarddavUrl(res.defaultCarddavUrl);
+      }
     } catch (err: any) {
       setFeedback({ type: 'err', text: err.message || '加载账号状态与存储统计失败' });
     } finally {
@@ -96,7 +102,10 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
     setSmtpHost(account.smtpHost);
     setSmtpPort(account.smtpPort);
     setSmtpSecurity(account.smtpSecurity);
-    setCarddavUrl(account.carddavUrl || '');
+    const isNativeOAuthContacts =
+      account.authMethod === 'oauth2' &&
+      (account.provider === 'gmail' || account.provider === 'outlook');
+    setCarddavUrl(account.carddavUrl || (isNativeOAuthContacts ? '' : account.defaultCarddavUrl || ''));
     setRequiresImapId(account.requiresImapId);
     setStats(null);
     loadStats(account.id);
@@ -737,12 +746,20 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
 
                 <div className="col-span-12 pt-1">
                   <label className="block mb-1" style={{ color: 'var(--text-secondary)' }}>
-                    CardDAV 远程通讯录地址（可选，留空自动使用 Google/Outlook API 或自动探测 CardDAV）
+                    CardDAV 远程通讯录地址
+                    {liveAccount.authMethod === 'oauth2' && (liveAccount.provider === 'gmail' || liveAccount.provider === 'outlook')
+                      ? '（OAuth 账号已自动使用官方 API，留空即可）'
+                      : stats?.defaultCarddavUrl && !liveAccount.carddavUrl
+                        ? '（已自动填入该服务商默认地址，可按需修改）'
+                        : '（知名邮箱/企业邮已自动匹配默认值，支持自定义修改）'}
                   </label>
                   <input
                     value={carddavUrl}
                     onChange={(e) => setCarddavUrl(e.target.value)}
-                    placeholder="例如：https://contacts.qiye.163.com/、https://contactshz.qiye.163.com/ 或 https://dav.qq.com/"
+                    placeholder={
+                      stats?.defaultCarddavUrl ||
+                      '例如：https://contacts.qiye.163.com/、https://dav.exmail.qq.com/carddav/ 或 https://dav.qq.com/'
+                    }
                     className="w-full px-2.5 py-2 rounded-lg border"
                     style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
                   />

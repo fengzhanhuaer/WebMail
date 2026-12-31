@@ -61,6 +61,7 @@ export interface Account {
   syncEnabled: boolean;
   dbDir?: string;
   carddavUrl?: string;
+  defaultCarddavUrl?: string;
   lastSyncAt?: string;
   lastError: string;
   createdAt: string;
@@ -75,6 +76,7 @@ export interface AccountStatsResponse {
   oauthSupported: boolean;
   oauthConfigured: boolean;
   hasRefreshToken: boolean;
+  defaultCarddavUrl?: string;
   storage: {
     dbDir: string;
     metaDbBytes: number;

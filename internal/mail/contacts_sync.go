@@ -20,6 +20,7 @@ import (
 
 	"webmail/internal/applog"
 	"webmail/internal/db"
+	"webmail/internal/provider"
 )
 
 // RemoteContactSyncResult reports the outcome of syncing remote contacts for a single email account.
@@ -441,6 +442,13 @@ func defaultCardDAVCandidates(acc *db.Account) []string {
 
 	imapHost := strings.TrimSpace(strings.ToLower(acc.IMAPHost))
 
+	// 1. Always start from well-known consumer/enterprise provider default if matched
+	if defURL := provider.DefaultCardDAVURL(acc.Provider, acc.IMAPHost, acc.Email); defURL != "" {
+		for _, u := range expandExplicitCardDAVCandidates(defURL, acc) {
+			add(u)
+		}
+	}
+
 	switch acc.Provider {
 	case "qq":
 		add("https://dav.qq.com/.well-known/carddav")
@@ -451,29 +459,6 @@ func defaultCardDAVCandidates(acc *db.Account) []string {
 		add("https://carddav.163.com/")
 		add("https://dav.163.com/.well-known/carddav")
 		add("https://dav.163.com/")
-	case "qiye163":
-		if strings.Contains(imapHost, "hz.qiye.163.com") {
-			for _, u := range expandExplicitCardDAVCandidates("https://contactshz.qiye.163.com/", acc) {
-				add(u)
-			}
-		} else {
-			for _, u := range expandExplicitCardDAVCandidates("https://contacts.qiye.163.com/", acc) {
-				add(u)
-			}
-		}
-	}
-
-	// Also auto-detect NetEase Enterprise Mail when added under the "custom" provider
-	if strings.Contains(imapHost, "qiye.163.com") {
-		if strings.Contains(imapHost, "hz.qiye.163.com") {
-			for _, u := range expandExplicitCardDAVCandidates("https://contactshz.qiye.163.com/", acc) {
-				add(u)
-			}
-		} else {
-			for _, u := range expandExplicitCardDAVCandidates("https://contacts.qiye.163.com/", acc) {
-				add(u)
-			}
-		}
 	}
 
 	if imapHost != "" {
@@ -630,7 +615,17 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
     <D:getetag/>
     <C:address-data/>
   </D:prop>
+  <C:filter/>
 </C:addressbook-query>`
+
+	const propfindCards = `<?xml version="1.0" encoding="utf-8"?>
+<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:prop>
+    <D:getetag/>
+    <D:resourcetype/>
+    <C:address-data/>
+  </D:prop>
+</D:propfind>`
 
 	var lastErr error
 	var triedLog []string
@@ -662,48 +657,67 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
 			Name string
 		}
 		var books []bookInfo
-		var homeURL string
+		seenBook := make(map[string]struct{})
+		addBook := func(u, name string) {
+			u = strings.TrimSpace(u)
+			if u == "" {
+				return
+			}
+			if _, ok := seenBook[u]; ok {
+				return
+			}
+			seenBook[u] = struct{}{}
+			books = append(books, bookInfo{URL: u, Name: name})
+		}
+		var homeURLs []string
+		seenHome := make(map[string]struct{})
+		addHome := func(u string) {
+			u = strings.TrimSpace(u)
+			if u == "" {
+				return
+			}
+			if _, ok := seenHome[u]; ok {
+				return
+			}
+			seenHome[u] = struct{}{}
+			homeURLs = append(homeURLs, u)
+		}
 		var principalURL string
 
 		for _, resp := range ms.Responses {
 			if resp.IsAddressbook() {
-				books = append(books, bookInfo{
-					URL:  resolveDAVHref(baseURL, resp.Href),
-					Name: resp.DisplayName(),
-				})
+				addBook(resolveDAVHref(baseURL, resp.Href), resp.DisplayName())
 			}
-			if h := resp.AddressbookHomeHref(); h != "" && homeURL == "" {
-				homeURL = resolveDAVHref(baseURL, h)
+			for _, h := range resp.AddressbookHomeHrefs() {
+				addHome(resolveDAVHref(baseURL, h))
 			}
 			if p := resp.PrincipalHref(); p != "" && principalURL == "" {
 				principalURL = resolveDAVHref(baseURL, p)
 			}
 		}
 
-		if len(books) == 0 && homeURL == "" && principalURL != "" {
+		if len(books) == 0 && len(homeURLs) == 0 && principalURL != "" {
 			st2, data2, base2, err2 := doDAV("PROPFIND", principalURL, "0", propfindHome)
 			if err2 == nil && (st2 == http.StatusMultiStatus || st2 == http.StatusOK) {
 				if ms2, err := parseDAVMultiStatus(data2); err == nil {
 					for _, resp := range ms2.Responses {
-						if h := resp.AddressbookHomeHref(); h != "" {
-							homeURL = resolveDAVHref(base2, h)
-							break
+						for _, h := range resp.AddressbookHomeHrefs() {
+							addHome(resolveDAVHref(base2, h))
 						}
 					}
 				}
 			}
 		}
 
-		if len(books) == 0 && homeURL != "" {
-			st3, data3, base3, err3 := doDAV("PROPFIND", homeURL, "1", propfindBooks)
-			if err3 == nil && (st3 == http.StatusMultiStatus || st3 == http.StatusOK) {
-				if ms3, err := parseDAVMultiStatus(data3); err == nil {
-					for _, resp := range ms3.Responses {
-						if resp.IsAddressbook() {
-							books = append(books, bookInfo{
-								URL:  resolveDAVHref(base3, resp.Href),
-								Name: resp.DisplayName(),
-							})
+		if len(books) == 0 && len(homeURLs) > 0 {
+			for _, homeURL := range homeURLs {
+				st3, data3, base3, err3 := doDAV("PROPFIND", homeURL, "1", propfindBooks)
+				if err3 == nil && (st3 == http.StatusMultiStatus || st3 == http.StatusOK) {
+					if ms3, err := parseDAVMultiStatus(data3); err == nil {
+						for _, resp := range ms3.Responses {
+							if resp.IsAddressbook() {
+								addBook(resolveDAVHref(base3, resp.Href), resp.DisplayName())
+							}
 						}
 					}
 				}
@@ -716,44 +730,113 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
 		}
 
 		var records []remoteContactRecord
+		var bookSummary []string
 		for _, book := range books {
 			bookGroup := strings.TrimSpace(book.Name)
 			if bookGroup == "" {
 				bookGroup = "CardDAV 通讯录"
 			}
-			stR, dataR, bookBase, errR := doDAV("REPORT", book.URL, "1", reportQuery)
+			bookCount := 0
+
+			// Strategy 1: Standard RFC 6352 REPORT addressbook-query (with <C:filter/>)
+			stR, dataR, _, errR := doDAV("REPORT", book.URL, "1", reportQuery)
 			if errR == nil && (stR == http.StatusMultiStatus || stR == http.StatusOK) {
 				if msR, err := parseDAVMultiStatus(dataR); err == nil {
 					for _, resp := range msR.Responses {
 						if vcard := resp.AddressData(); vcard != "" {
-							records = append(records, ParseVCard(vcard, bookGroup)...)
+							parsed := ParseVCard(vcard, bookGroup)
+							records = append(records, parsed...)
+							bookCount += len(parsed)
 						}
 					}
-					continue
 				}
 			}
 
-			// Fallback for minimal CardDAV servers that don't support addressbook-query REPORT:
-			// list .vcf files via PROPFIND Depth: 1 and GET each card.
-			stL, dataL, listBase, errL := doDAV("PROPFIND", book.URL, "1", propfindBooks)
-			if errL != nil || (stL != http.StatusMultiStatus && stL != http.StatusOK) {
-				_ = bookBase
-				continue
-			}
-			if msL, err := parseDAVMultiStatus(dataL); err == nil {
-				for _, resp := range msL.Responses {
-					if resp.IsAddressbook() || strings.HasSuffix(resp.Href, "/") {
-						continue
-					}
-					cardURL := resolveDAVHref(listBase, resp.Href)
-					stG, cardBytes, _, errG := doDAV("GET", cardURL, "", "")
-					if errG == nil && stG == http.StatusOK {
-						records = append(records, ParseVCard(string(cardBytes), bookGroup)...)
+			// Strategy 2: If REPORT returned 0 cards (many servers like NetEase/Apple require PROPFIND + addressbook-multiget or GET .vcf)
+			stL, hrefCount := 0, 0
+			if bookCount == 0 {
+				var dataL []byte
+				var listBase string
+				var errL error
+				stL, dataL, listBase, errL = doDAV("PROPFIND", book.URL, "1", propfindCards)
+				if errL == nil && (stL == http.StatusMultiStatus || stL == http.StatusOK) {
+					if msL, err := parseDAVMultiStatus(dataL); err == nil {
+						var cardHrefs []string
+						bookParsed, _ := url.Parse(strings.TrimRight(listBase, "/"))
+						for _, resp := range msL.Responses {
+							if vcard := resp.AddressData(); vcard != "" {
+								parsed := ParseVCard(vcard, bookGroup)
+								records = append(records, parsed...)
+								bookCount += len(parsed)
+								continue
+							}
+							if resp.IsAddressbook() {
+								continue
+							}
+							href := strings.TrimSpace(resp.Href)
+							if href == "" || strings.HasSuffix(href, "/") {
+								continue
+							}
+							resolved := resolveDAVHref(listBase, href)
+							if bookParsed != nil && strings.TrimRight(resolved, "/") == strings.TrimRight(bookParsed.String(), "/") {
+								continue
+							}
+							cardHrefs = append(cardHrefs, href)
+						}
+						hrefCount = len(cardHrefs)
+
+						// Batch-fetch discovered card hrefs via RFC 6352 addressbook-multiget, with GET fallback
+						if len(cardHrefs) > 0 {
+							for i := 0; i < len(cardHrefs); i += 50 {
+								end := i + 50
+								if end > len(cardHrefs) {
+									end = len(cardHrefs)
+								}
+								batch := cardHrefs[i:end]
+								var mq strings.Builder
+								mq.WriteString(`<?xml version="1.0" encoding="utf-8"?><C:addressbook-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav"><D:prop><D:getetag/><C:address-data/></D:prop>`)
+								for _, h := range batch {
+									mq.WriteString("<D:href>")
+									_ = xml.EscapeText(&mq, []byte(h))
+									mq.WriteString("</D:href>")
+								}
+								mq.WriteString(`</C:addressbook-multiget>`)
+
+								gotBatch := 0
+								stM, dataM, _, errM := doDAV("REPORT", book.URL, "1", mq.String())
+								if errM == nil && (stM == http.StatusMultiStatus || stM == http.StatusOK) {
+									if msM, err := parseDAVMultiStatus(dataM); err == nil {
+										for _, resp := range msM.Responses {
+											if vcard := resp.AddressData(); vcard != "" {
+												parsed := ParseVCard(vcard, bookGroup)
+												records = append(records, parsed...)
+												gotBatch += len(parsed)
+												bookCount += len(parsed)
+											}
+										}
+									}
+								}
+								if gotBatch == 0 {
+									for _, h := range batch {
+										cardURL := resolveDAVHref(listBase, h)
+										stG, cardBytes, _, errG := doDAV("GET", cardURL, "", "")
+										if errG == nil && stG == http.StatusOK {
+											parsed := ParseVCard(string(cardBytes), bookGroup)
+											records = append(records, parsed...)
+											bookCount += len(parsed)
+										}
+									}
+								}
+							}
+						}
 					}
 				}
 			}
+
+			bookSummary = append(bookSummary, fmt.Sprintf("%s(%s)=%d [report:%d propfind:%d hrefs:%d]", bookGroup, book.URL, bookCount, stR, stL, hrefCount))
 		}
 
+		applog.Info("contacts", fmt.Sprintf("CardDAV 通讯录扫描完成 (%s)", acc.Email), strings.Join(bookSummary, " ; "))
 		return records, baseURL, nil
 	}
 
@@ -793,7 +876,7 @@ type davProp struct {
 }
 
 type davHrefBox struct {
-	Href string `xml:"href"`
+	Hrefs []string `xml:"href"`
 }
 
 type davResType struct {
@@ -830,20 +913,29 @@ func (r davResponse) DisplayName() string {
 
 func (r davResponse) PrincipalHref() string {
 	for _, p := range r.okProps() {
-		if p.CurrentUserPrincipal != nil && strings.TrimSpace(p.CurrentUserPrincipal.Href) != "" {
-			return strings.TrimSpace(p.CurrentUserPrincipal.Href)
+		if p.CurrentUserPrincipal != nil {
+			for _, h := range p.CurrentUserPrincipal.Hrefs {
+				if strings.TrimSpace(h) != "" {
+					return strings.TrimSpace(h)
+				}
+			}
 		}
 	}
 	return ""
 }
 
-func (r davResponse) AddressbookHomeHref() string {
+func (r davResponse) AddressbookHomeHrefs() []string {
+	var out []string
 	for _, p := range r.okProps() {
-		if p.AddressbookHomeSet != nil && strings.TrimSpace(p.AddressbookHomeSet.Href) != "" {
-			return strings.TrimSpace(p.AddressbookHomeSet.Href)
+		if p.AddressbookHomeSet != nil {
+			for _, h := range p.AddressbookHomeSet.Hrefs {
+				if strings.TrimSpace(h) != "" {
+					out = append(out, strings.TrimSpace(h))
+				}
+			}
 		}
 	}
-	return ""
+	return out
 }
 
 func (r davResponse) AddressData() string {

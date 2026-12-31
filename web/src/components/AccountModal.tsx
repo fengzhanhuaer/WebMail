@@ -498,6 +498,19 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                     </div>
                   </div>
 
+                  <div className="sm:col-span-3">
+                    <label className="block mb-1" style={{ color: 'var(--text-muted)' }}>
+                      CardDAV 远程通讯录地址（知名邮箱与企业邮已自动预填默认值，可按需修改）
+                    </label>
+                    <input
+                      value={carddavUrl}
+                      onChange={(e) => setCarddavUrl(e.target.value)}
+                      placeholder="留空自动识别（如 https://contacts.qiye.163.com/、https://dav.exmail.qq.com/carddav/、https://dav.qq.com/）"
+                      className="w-full px-2.5 py-1.5 rounded border"
+                      style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
+                    />
+                  </div>
+
                   <label className="sm:col-span-3 flex items-center gap-2 pt-1 cursor-pointer">
                     <input
                       type="checkbox"
