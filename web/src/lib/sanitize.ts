@@ -186,10 +186,16 @@ export interface SanitizeRemoteOptions {
   /**
    * Map from original remote http(s) URL -> locally cached WebMail URL
    * (e.g. "https://mail.example.com/api/remote-images/file/<hash>?t=<token>").
-   * Any remote URL present here is rewritten to load from local storage;
-   * any remote URL absent from this map remains blocked unless allowDirectFallback is set.
+   * Any remote URL present here is rewritten to load from local storage.
    */
   resolvedMap?: Record<string, string>;
+  /**
+   * Remote http(s) URLs explicitly allowed by whitelist or "Show once".
+   * If a URL is in allowedUrls but not yet cached locally (e.g. still downloading
+   * or server cannot reach that CDN), the browser loads it directly with no-referrer
+   * instead of falsely displaying "[远程图片已拦截]".
+   */
+  allowedUrls?: string[] | Set<string>;
   /** Optional legacy boolean fallback to allow direct remote loading when not cached. */
   allowDirectFallback?: boolean;
 }
@@ -208,6 +214,7 @@ function toAbsoluteLocalApiUrl(rawPath: string): string {
 function rewriteCssUrls(
   css: string,
   resolvedMap: Record<string, string>,
+  allowedSet: Set<string>,
   allowDirectFallback: boolean
 ): string {
   let out = css.replace(CSS_IMPORT_PATTERN, '');
@@ -218,7 +225,10 @@ function rewriteCssUrls(
       if (localUrl) {
         return `url("${localUrl.replace(/"/g, '%22')}")`;
       }
-      return allowDirectFallback ? full : 'none';
+      if (allowDirectFallback || allowedSet.has(raw)) {
+        return full;
+      }
+      return 'none';
     });
   }
   out = out.replace(LOCAL_API_CSS_URL_GLOBAL, (_full, g1, g2, g3) => {
@@ -232,6 +242,7 @@ function rewriteCssUrls(
 function rewriteImageResourceUrl(
   raw: string,
   resolvedMap: Record<string, string>,
+  allowedSet: Set<string>,
   allowDirectFallback: boolean
 ): { url: string; blocked: boolean } {
   const trimmed = (raw || '').trim();
@@ -239,7 +250,7 @@ function rewriteImageResourceUrl(
   if (/^https?:\/\//i.test(trimmed)) {
     const localUrl = resolvedMap[trimmed];
     if (localUrl) return { url: localUrl, blocked: false };
-    if (allowDirectFallback) return { url: trimmed, blocked: false };
+    if (allowDirectFallback || allowedSet.has(trimmed)) return { url: trimmed, blocked: false };
     return { url: '', blocked: true };
   }
   if (trimmed.startsWith('/api/')) {
@@ -269,6 +280,10 @@ export async function sanitizeEmailDocument(
   const opts: SanitizeRemoteOptions =
     typeof options === 'boolean' ? { allowDirectFallback: options } : options || {};
   const resolvedMap = opts.resolvedMap || {};
+  const allowedSet =
+    opts.allowedUrls instanceof Set
+      ? opts.allowedUrls
+      : new Set<string>(opts.allowedUrls || []);
   const allowDirectFallback = Boolean(opts.allowDirectFallback);
 
   const DOMPurify = await loadDOMPurify();
@@ -342,7 +357,7 @@ export async function sanitizeEmailDocument(
   };
 
   doc.head?.querySelectorAll('style').forEach((styleEl) => {
-    const css = rewriteCssUrls(styleEl.textContent || '', resolvedMap, allowDirectFallback).trim();
+    const css = rewriteCssUrls(styleEl.textContent || '', resolvedMap, allowedSet, allowDirectFallback).trim();
     if (css) {
       detectExplicitBgInCss(css);
       headStyles.push(css);
@@ -361,7 +376,7 @@ export async function sanitizeEmailDocument(
   });
 
   body.querySelectorAll('style').forEach((styleEl) => {
-    const css = rewriteCssUrls(styleEl.textContent || '', resolvedMap, allowDirectFallback);
+    const css = rewriteCssUrls(styleEl.textContent || '', resolvedMap, allowedSet, allowDirectFallback);
     detectExplicitBgInCss(css);
     styleEl.textContent = css;
   });
@@ -369,9 +384,10 @@ export async function sanitizeEmailDocument(
   body.querySelectorAll('img').forEach((img) => {
     const src = (img.getAttribute('src') || '').trim();
     if (/^https?:\/\//i.test(src)) {
-      const res = rewriteImageResourceUrl(src, resolvedMap, allowDirectFallback);
+      const res = rewriteImageResourceUrl(src, resolvedMap, allowedSet, allowDirectFallback);
       if (res.url) {
         img.setAttribute('src', res.url);
+        img.setAttribute('referrerpolicy', 'no-referrer');
       } else if (res.blocked) {
         img.removeAttribute('src');
         img.setAttribute('alt', img.getAttribute('alt') || '[远程图片已拦截]');
@@ -384,7 +400,7 @@ export async function sanitizeEmailDocument(
 
   body.querySelectorAll('[background]').forEach((el) => {
     const rawBg = (el.getAttribute('background') || '').trim();
-    const res = rewriteImageResourceUrl(rawBg, resolvedMap, allowDirectFallback);
+    const res = rewriteImageResourceUrl(rawBg, resolvedMap, allowedSet, allowDirectFallback);
     if (res.url) {
       el.setAttribute('background', res.url);
       hasExplicitBackground = true;
@@ -395,7 +411,7 @@ export async function sanitizeEmailDocument(
 
   body.querySelectorAll('[style]').forEach((el) => {
     const style = el.getAttribute('style') || '';
-    const updated = rewriteCssUrls(style, resolvedMap, allowDirectFallback);
+    const updated = rewriteCssUrls(style, resolvedMap, allowedSet, allowDirectFallback);
     if (updated !== style) {
       el.setAttribute('style', updated);
     }
@@ -407,13 +423,13 @@ export async function sanitizeEmailDocument(
     const val = body.getAttribute(attr);
     if (val === null || val === '') continue;
     if (attr === 'background') {
-      const res = rewriteImageResourceUrl(val, resolvedMap, allowDirectFallback);
+      const res = rewriteImageResourceUrl(val, resolvedMap, allowedSet, allowDirectFallback);
       if (res.url) {
         bodyAttrs.background = res.url;
         hasExplicitBackground = true;
       }
     } else if (attr === 'style') {
-      const updated = rewriteCssUrls(val, resolvedMap, allowDirectFallback).trim();
+      const updated = rewriteCssUrls(val, resolvedMap, allowedSet, allowDirectFallback).trim();
       if (updated) {
         bodyAttrs.style = updated;
         if (/\bbackground(?:-color|-image)?\s*:/i.test(updated)) {
@@ -493,6 +509,7 @@ export function buildEmailIframeSrcDoc(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="referrer" content="no-referrer" />
 <style>
   html {
     height: 100%;

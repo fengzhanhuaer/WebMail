@@ -42,6 +42,7 @@ import {
 
 interface ReadingPaneProps {
   message: MessageDetail | null;
+  initialCachedRemoteImages?: Record<string, string>;
   loading: boolean;
   accounts: Account[];
   darkMode: boolean;
@@ -63,6 +64,7 @@ interface ReadingPaneProps {
 
 export const ReadingPane: React.FC<ReadingPaneProps> = ({
   message,
+  initialCachedRemoteImages,
   loading,
   accounts,
   darkMode,
@@ -82,8 +84,6 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   onOpenAddAccount,
 }) => {
   const [allowOnceForMessageId, setAllowOnceForMessageId] = useState<string>('');
-  const [resolvedRemoteMap, setResolvedRemoteMap] = useState<Record<string, string>>({});
-  const [cachingRemote, setCachingRemote] = useState(false);
   const [remoteMenuOpen, setRemoteMenuOpen] = useState(false);
   const [savingWhitelist, setSavingWhitelist] = useState(false);
   const [plainMode, setPlainMode] = useState(false);
@@ -105,6 +105,21 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 
   const allowOnce = Boolean(message?.id && allowOnceForMessageId === message.id);
 
+  // Convert already-cached local paths returned by GET /api/messages/{id} into absolute URLs
+  const resolvedRemoteMap = useMemo(() => {
+    if (!initialCachedRemoteImages) return {} as Record<string, string>;
+    const origin = window.location.origin;
+    const mapped: Record<string, string> = {};
+    for (const [origUrl, relPath] of Object.entries(initialCachedRemoteImages)) {
+      try {
+        mapped[origUrl] = new URL(relPath, origin).toString();
+      } catch {
+        mapped[origUrl] = relPath;
+      }
+    }
+    return mapped;
+  }, [initialCachedRemoteImages]);
+
   // Reset per-message view state when switching emails
   useEffect(() => {
     setPlainMode(false);
@@ -115,8 +130,6 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     setSavingEmailKey('');
     setSavingBatch(false);
     setCopiedEmailKey('');
-    setResolvedRemoteMap({});
-    setCachingRemote(false);
     attemptedUrlsRef.current = new Set();
   }, [message?.id]);
 
@@ -172,7 +185,8 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     };
   }, [message, remoteInfo.urls, allowOnce, remoteImageRules]);
 
-  // Automatically download & cache allowed/whitelisted remote images to local WebMail storage
+  // Silently cache uncached allowed/whitelisted remote images to local disk in the background
+  // for future opens, while the browser immediately renders allowed images directly (no waiting or false blocking).
   useEffect(() => {
     if (!message || plainMode || allowedRemoteUrls.length === 0) return;
 
@@ -182,9 +196,6 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     if (missing.length === 0) return;
 
     missing.forEach((u) => attemptedUrlsRef.current.add(u));
-    let cancelled = false;
-    setCachingRemote(true);
-
     api
       .cacheRemoteImages({
         accountId: message.accountId,
@@ -192,36 +203,16 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
         senderEmail: message.fromEmail,
         allowOnce,
       })
-      .then((res) => {
-        if (cancelled) return;
-        const origin = window.location.origin;
-        const mapped: Record<string, string> = {};
-        for (const [origUrl, relPath] of Object.entries(res.resolved || {})) {
-          try {
-            mapped[origUrl] = new URL(relPath, origin).toString();
-          } catch {
-            mapped[origUrl] = relPath;
-          }
-        }
-        if (Object.keys(mapped).length > 0) {
-          setResolvedRemoteMap((prev) => ({ ...prev, ...mapped }));
-        }
-      })
       .catch(() => {
-        // Leave failed URLs blocked safely without leaking browser IP
-      })
-      .finally(() => {
-        if (!cancelled) setCachingRemote(false);
+        // Non-fatal: browser already loads allowed images directly with no-referrer
       });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [message?.id, message?.fromEmail, plainMode, allowedRemoteUrls, allowOnce, resolvedRemoteMap]);
+  }, [message?.id, message?.accountId, message?.fromEmail, plainMode, allowedRemoteUrls, allowOnce, resolvedRemoteMap]);
 
   const resolvedSignature = useMemo(() => {
-    return Object.keys(resolvedRemoteMap).sort().join('|');
-  }, [resolvedRemoteMap]);
+    const cachedKey = Object.keys(resolvedRemoteMap).sort().join('|');
+    const allowedKey = allowedRemoteUrls.slice().sort().join('|');
+    return `${cachedKey}::${allowedKey}`;
+  }, [resolvedRemoteMap, allowedRemoteUrls]);
 
   useEffect(() => {
     let active = true;
@@ -230,7 +221,10 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
       setHtmlRenderState({ messageId: msgId, srcDoc: '', fallbackToPlain: false });
       return;
     }
-    sanitizeEmailDocument(message.bodyHtml, { resolvedMap: resolvedRemoteMap })
+    sanitizeEmailDocument(message.bodyHtml, {
+      resolvedMap: resolvedRemoteMap,
+      allowedUrls: allowedRemoteUrls,
+    })
       .then((cleanDoc) => {
         if (!active) return;
         if (!hasVisibleHTMLContent(cleanDoc)) {
@@ -631,7 +625,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                disabled={savingWhitelist || cachingRemote}
+                disabled={savingWhitelist}
                 onClick={() => setAllowOnceForMessageId(message.id)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-60"
                 style={{
@@ -744,21 +738,6 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                 )}
               </div>
             </div>
-          </div>
-        )}
-
-        {/* Subtle status strip while downloading whitelisted remote images locally */}
-        {cachingRemote && !plainMode && (
-          <div
-            className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs border"
-            style={{
-              background: 'var(--accent-soft)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--accent)',
-            }}
-          >
-            <Loader2 size={13} className="animate-spin shrink-0" />
-            <span>正在自动下载远程图片并保存至本地缓存…</span>
           </div>
         )}
 

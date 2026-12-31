@@ -84,7 +84,44 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	// Sign inline attachment URLs so they load inside the strictly sandboxed srcdoc iframe
 	s.signInlineAttachmentsInHTML(msg)
 
-	writeJSON(w, http.StatusOK, map[string]any{"message": msg})
+	// Return any already-cached remote images for this account (<1ms local DB lookup, no network)
+	cachedRemoteImages := s.lookupCachedRemoteImages(msg)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"message":            msg,
+		"cachedRemoteImages": cachedRemoteImages,
+	})
+}
+
+func (s *Server) lookupCachedRemoteImages(msg *db.MessageDetail) map[string]string {
+	if msg == nil || msg.BodyHTML == "" || msg.AccountID == "" || s.Store == nil || s.Vault == nil {
+		return nil
+	}
+	urls := mail.ExtractRemoteImageURLs(msg.BodyHTML)
+	if len(urls) == 0 {
+		return nil
+	}
+	var resolved map[string]string
+	for _, rawURL := range urls {
+		urlHash := mail.HashRemoteImageURL(rawURL)
+		entry, err := s.Store.GetAccountRemoteImageCache(msg.AccountID, urlHash)
+		if err != nil || entry == nil {
+			continue
+		}
+		diskPath, err := s.Store.ResolveAccountRemoteImagePath(msg.AccountID, entry.StoragePath)
+		if err != nil {
+			continue
+		}
+		if st, err := os.Stat(diskPath); err != nil || st.IsDir() || st.Size() == 0 {
+			continue
+		}
+		if resolved == nil {
+			resolved = make(map[string]string)
+		}
+		tok := s.Vault.SignResource("rimg:"+msg.AccountID+":"+entry.URLHash, remoteImgTokenTTL)
+		resolved[rawURL] = fmt.Sprintf("/api/remote-images/file/%s/%s?t=%s", msg.AccountID, entry.URLHash, tok)
+	}
+	return resolved
 }
 
 func (s *Server) signInlineAttachmentsInHTML(msg *db.MessageDetail) {

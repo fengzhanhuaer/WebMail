@@ -351,6 +351,9 @@ func (r *RemoteImageService) httpClient() *http.Client {
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if isConfiguredProxyAddr(addr) {
+				return dialer.DialContext(ctx, network, addr)
+			}
 			return safeDialRemoteImage(ctx, dialer, network, addr)
 		},
 		MaxIdleConns:          32,
@@ -407,6 +410,34 @@ func safeDialRemoteImage(ctx context.Context, dialer *net.Dialer, network, addr 
 	return nil, lastErr
 }
 
+func isConfiguredProxyAddr(addr string) bool {
+	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			continue
+		}
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		proxyHostPort := u.Host
+		if _, _, err := net.SplitHostPort(proxyHostPort); err != nil {
+			if strings.EqualFold(u.Scheme, "https") {
+				proxyHostPort = net.JoinHostPort(u.Hostname(), "443")
+			} else {
+				proxyHostPort = net.JoinHostPort(u.Hostname(), "80")
+			}
+		}
+		if strings.EqualFold(proxyHostPort, addr) {
+			return true
+		}
+	}
+	return false
+}
+
 func isBlockedPrivateIP(ip net.IP) bool {
 	if ip == nil {
 		return true
@@ -421,6 +452,12 @@ func isBlockedPrivateIP(ip net.IP) bool {
 }
 
 func (r *RemoteImageService) downloadAndStore(ctx context.Context, accountID, rawURL, host, urlHash string) (*db.RemoteImageCacheEntry, error) {
+	// Reject SSRF targets up front even when an outbound HTTP proxy is configured (skip when test HTTPClient override is set)
+	if r.HTTPClient == nil {
+		if err := validatePublicImageHost(host); err != nil {
+			return nil, err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
@@ -489,6 +526,17 @@ func (r *RemoteImageService) downloadAndStore(ctx context.Context, accountID, ra
 	}
 	applog.Info("media", fmt.Sprintf("已自动缓存远程图片 (%s)", host), fmt.Sprintf("account=%s path=%s size=%dB", accountID, storagePath, len(data)))
 	return entry, nil
+}
+
+func validatePublicImageHost(host string) error {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") {
+		return fmt.Errorf("blocked local host: %s", host)
+	}
+	if ip := net.ParseIP(h); ip != nil && isBlockedPrivateIP(ip) {
+		return fmt.Errorf("blocked private ip: %s", host)
+	}
+	return nil
 }
 
 func normalizeImageContentType(headerCT string, data []byte) string {

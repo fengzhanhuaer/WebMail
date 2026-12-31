@@ -67,6 +67,7 @@ export default function App() {
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeMessage, setActiveMessage] = useState<MessageDetail | null>(null);
+  const [activeCachedImages, setActiveCachedImages] = useState<Record<string, string>>({});
   const [detailLoading, setDetailLoading] = useState(false);
 
   // Modals & Toast
@@ -344,6 +345,7 @@ export default function App() {
       setDetailLoading(true);
       try {
         const res = await api.getMessage(msg.id, true);
+        setActiveCachedImages(res.cachedRemoteImages || {});
         setActiveMessage(res.message);
         if (!msg.isSeen) {
           setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isSeen: true } : m)));
@@ -655,6 +657,7 @@ export default function App() {
 
       <ReadingPane
         message={activeMessage}
+        initialCachedRemoteImages={activeCachedImages}
         loading={detailLoading}
         accounts={accounts}
         darkMode={darkMode}

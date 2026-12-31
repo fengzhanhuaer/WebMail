@@ -164,7 +164,9 @@ export const api = {
     return request<{ messages: MessageSummary[]; total: number }>(`/api/messages?${usp.toString()}`);
   },
   getMessage: (id: string, markRead = true) =>
-    request<{ message: MessageDetail }>(`/api/messages/${id}?markRead=${markRead ? '1' : '0'}`),
+    request<{ message: MessageDetail; cachedRemoteImages?: Record<string, string> }>(
+      `/api/messages/${id}?markRead=${markRead ? '1' : '0'}`
+    ),
   updateFlags: (id: string, flags: { isSeen?: boolean; isFlagged?: boolean }) =>
     request<{ ok: boolean }>(`/api/messages/${id}/flags`, {
       method: 'PATCH',
