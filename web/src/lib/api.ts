@@ -11,6 +11,7 @@ import type {
   RemoteImageRuleKind,
   RemoteImageWhitelistResponse,
   SettingsData,
+  SystemStats,
   UnifiedCounts,
 } from '../types/mail';
 
@@ -271,7 +272,8 @@ export const api = {
   },
   clearLogs: () => request<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
 
-  // System Version & Self-Update
+  // System Stats, Version & Self-Update
+  getSystemStats: () => request<SystemStats>('/api/system/stats'),
   getVersion: () =>
     request<{
       version: string;

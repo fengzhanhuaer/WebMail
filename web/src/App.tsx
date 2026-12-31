@@ -78,7 +78,7 @@ export default function App() {
   const [contactsOpen, setContactsOpen] = useState(false);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('oauth');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('overview');
   const [remoteImageRules, setRemoteImageRules] = useState<RemoteImageRule[]>([]);
   const [logsOpen, setLogsOpen] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState<Account | null>(null);
@@ -237,7 +237,7 @@ export default function App() {
     [showToast]
   );
 
-  const openSettingsAt = useCallback((tab: SettingsTab = 'oauth') => {
+  const openSettingsAt = useCallback((tab: SettingsTab = 'overview') => {
     setSettingsInitialTab(tab);
     setSettingsOpen(true);
   }, []);
@@ -630,7 +630,7 @@ export default function App() {
         onDeleteAccount={(acc) => setDeletingAccount(acc)}
         onOpenAddAccount={() => setAddAccountOpen(true)}
         onOpenContacts={() => setContactsOpen(true)}
-        onOpenSettings={() => openSettingsAt('oauth')}
+        onOpenSettings={() => openSettingsAt('overview')}
         onOpenLogs={() => setLogsOpen(true)}
         onToggleTheme={() => setDarkMode((d) => !d)}
         onLogout={handleLogout}
@@ -698,7 +698,7 @@ export default function App() {
           refreshAccountsAndCounts();
           showToast('邮箱账号已添加，正在同步文件夹与最新邮件…');
         }}
-        onOpenSettings={() => openSettingsAt('oauth')}
+        onOpenSettings={() => openSettingsAt('overview')}
       />
 
       <AccountManageModal

@@ -387,6 +387,23 @@ func (s *Server) handleGetAccountStats(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleSystemStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := s.Store.GetSystemStats()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "获取系统总览统计失败: "+err.Error())
+		return
+	}
+	if s.Syncer != nil {
+		for i := range stats.Accounts {
+			if s.Syncer.IsSyncing(stats.Accounts[i].ID) {
+				stats.Accounts[i].Syncing = true
+				stats.SyncingCount++
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, stats)
+}
+
 func (s *Server) handleTestExistingAccount(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	existing, err := s.Store.GetAccount(id)

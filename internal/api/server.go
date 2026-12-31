@@ -93,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/logs", s.requireAuth(s.handleListLogs))
 	mux.HandleFunc("DELETE /api/logs", s.requireAuth(s.handleClearLogs))
 	mux.HandleFunc("GET /api/system/version", s.requireAuth(s.handleSystemVersion))
+	mux.HandleFunc("GET /api/system/stats", s.requireAuth(s.handleSystemStats))
 	mux.HandleFunc("POST /api/system/update/check", s.requireAuth(s.handleCheckUpdate))
 	mux.HandleFunc("POST /api/system/update/apply", s.requireAuth(s.handleApplyUpdate))
 

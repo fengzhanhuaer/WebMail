@@ -394,6 +394,126 @@ func (s *Store) GetAccountStorageAndSummary(accountID string) (*AccountStorageSt
 	return storage, summary, nil
 }
 
+// AccountStatsOverview holds per-account message & disk usage metrics for the system overview.
+type AccountStatsOverview struct {
+	ID                string     `json:"id"`
+	DisplayName       string     `json:"displayName"`
+	Email             string     `json:"email"`
+	Provider          string     `json:"provider"`
+	Color             string     `json:"color"`
+	SyncEnabled       bool       `json:"syncEnabled"`
+	Syncing           bool       `json:"syncing"`
+	LastSyncAt        *time.Time `json:"lastSyncAt,omitempty"`
+	LastError         string     `json:"lastError"`
+	FolderCount       int        `json:"folderCount"`
+	TotalMessages     int        `json:"totalMessages"`
+	UnreadMessages    int        `json:"unreadMessages"`
+	HistorySynced     bool       `json:"historySynced"`
+	ShardsCount       int        `json:"shardsCount"`
+	MetaDBBytes       int64      `json:"metaDbBytes"`
+	MailDBBytes       int64      `json:"mailDbBytes"`
+	AttachmentsCount  int        `json:"attachmentsCount"`
+	AttachmentsBytes  int64      `json:"attachmentsBytes"`
+	RemoteImagesCount int        `json:"remoteImagesCount"`
+	RemoteImagesBytes int64      `json:"remoteImagesBytes"`
+	TotalBytes        int64      `json:"totalBytes"`
+}
+
+// SystemStats aggregates global counts and storage usage across all accounts and master DB.
+type SystemStats struct {
+	AccountCount        int                    `json:"accountCount"`
+	SyncingCount        int                    `json:"syncingCount"`
+	TotalFolders        int                    `json:"totalFolders"`
+	TotalMessages       int                    `json:"totalMessages"`
+	UnreadMessages      int                    `json:"unreadMessages"`
+	TotalDrafts         int                    `json:"totalDrafts"`
+	ContactsCount       int                    `json:"contactsCount"`
+	WhitelistRulesCount int                    `json:"whitelistRulesCount"`
+	TotalShards         int                    `json:"totalShards"`
+	MasterDBBytes       int64                  `json:"masterDbBytes"`
+	MetaDBBytes         int64                  `json:"metaDbBytes"`
+	MailDBBytes         int64                  `json:"mailDbBytes"`
+	AttachmentsCount    int                    `json:"attachmentsCount"`
+	AttachmentsBytes    int64                  `json:"attachmentsBytes"`
+	RemoteImagesCount   int                    `json:"remoteImagesCount"`
+	RemoteImagesBytes   int64                  `json:"remoteImagesBytes"`
+	TotalBytes          int64                  `json:"totalBytes"`
+	DataDir             string                 `json:"dataDir"`
+	Accounts            []AccountStatsOverview `json:"accounts"`
+}
+
+// GetSystemStats aggregates global message, contact, draft, and disk storage statistics across the entire WebMail instance.
+func (s *Store) GetSystemStats() (*SystemStats, error) {
+	accounts, err := s.ListAccounts()
+	if err != nil {
+		return nil, err
+	}
+
+	masterBytes := shardDiskSize(filepath.Join(s.DataDir, "master.db"))
+	var contactsCount, whitelistCount int
+	_ = s.MasterDB.QueryRow(`SELECT COUNT(*) FROM contacts`).Scan(&contactsCount)
+	_ = s.MasterDB.QueryRow(`SELECT COUNT(*) FROM remote_image_whitelist`).Scan(&whitelistCount)
+
+	out := &SystemStats{
+		AccountCount:        len(accounts),
+		ContactsCount:       contactsCount,
+		WhitelistRulesCount: whitelistCount,
+		MasterDBBytes:       masterBytes,
+		TotalBytes:          masterBytes,
+		DataDir:             s.DataDir,
+		Accounts:            make([]AccountStatsOverview, 0, len(accounts)),
+	}
+
+	for _, acc := range accounts {
+		storage, summary, err := s.GetAccountStorageAndSummary(acc.ID)
+		if err != nil || storage == nil || summary == nil {
+			continue
+		}
+		var draftsCount int
+		if p, pErr := s.getAccountPool(acc.ID); pErr == nil && p != nil {
+			_ = p.metaDB.QueryRow(`SELECT COUNT(*) FROM drafts`).Scan(&draftsCount)
+		}
+
+		item := AccountStatsOverview{
+			ID:                acc.ID,
+			DisplayName:       acc.DisplayName,
+			Email:             acc.Email,
+			Provider:          acc.Provider,
+			Color:             acc.Color,
+			SyncEnabled:       acc.SyncEnabled,
+			LastSyncAt:        acc.LastSyncAt,
+			LastError:         acc.LastError,
+			FolderCount:       summary.FolderCount,
+			TotalMessages:     summary.TotalMessages,
+			UnreadMessages:    summary.UnreadMessages,
+			HistorySynced:     summary.HistorySynced,
+			ShardsCount:       len(storage.Shards),
+			MetaDBBytes:       storage.MetaDBBytes,
+			MailDBBytes:       storage.MailDBBytes,
+			AttachmentsCount:  storage.AttachmentsCount,
+			AttachmentsBytes:  storage.AttachmentsBytes,
+			RemoteImagesCount: storage.RemoteImagesCount,
+			RemoteImagesBytes: storage.RemoteImagesBytes,
+			TotalBytes:        storage.TotalBytes,
+		}
+		out.Accounts = append(out.Accounts, item)
+		out.TotalFolders += item.FolderCount
+		out.TotalMessages += item.TotalMessages
+		out.UnreadMessages += item.UnreadMessages
+		out.TotalDrafts += draftsCount
+		out.TotalShards += item.ShardsCount
+		out.MetaDBBytes += item.MetaDBBytes
+		out.MailDBBytes += item.MailDBBytes
+		out.AttachmentsCount += item.AttachmentsCount
+		out.AttachmentsBytes += item.AttachmentsBytes
+		out.RemoteImagesCount += item.RemoteImagesCount
+		out.RemoteImagesBytes += item.RemoteImagesBytes
+		out.TotalBytes += item.TotalBytes
+	}
+
+	return out, nil
+}
+
 func scanDirUsage(dir string) (count int, totalBytes int64) {
 	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {

@@ -238,6 +238,52 @@ export interface RemoteImageWhitelistResponse {
   cache: RemoteImageCacheStats;
 }
 
+export interface AccountStatsOverview {
+  id: string;
+  displayName: string;
+  email: string;
+  provider: string;
+  color: string;
+  syncEnabled: boolean;
+  syncing: boolean;
+  lastSyncAt?: string;
+  lastError: string;
+  folderCount: number;
+  totalMessages: number;
+  unreadMessages: number;
+  historySynced: boolean;
+  shardsCount: number;
+  metaDbBytes: number;
+  mailDbBytes: number;
+  attachmentsCount: number;
+  attachmentsBytes: number;
+  remoteImagesCount: number;
+  remoteImagesBytes: number;
+  totalBytes: number;
+}
+
+export interface SystemStats {
+  accountCount: number;
+  syncingCount: number;
+  totalFolders: number;
+  totalMessages: number;
+  unreadMessages: number;
+  totalDrafts: number;
+  contactsCount: number;
+  whitelistRulesCount: number;
+  totalShards: number;
+  masterDbBytes: number;
+  metaDbBytes: number;
+  mailDbBytes: number;
+  attachmentsCount: number;
+  attachmentsBytes: number;
+  remoteImagesCount: number;
+  remoteImagesBytes: number;
+  totalBytes: number;
+  dataDir: string;
+  accounts: AccountStatsOverview[];
+}
+
 export interface Contact {
   id: string;
   name: string;

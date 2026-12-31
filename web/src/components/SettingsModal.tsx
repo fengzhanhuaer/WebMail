@@ -1,9 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   ArrowUpCircle,
+  BarChart3,
+  BookUser,
   Check,
   CheckCircle2,
   Copy,
+  Database,
   Globe,
   HardDrive,
   Image as ImageIcon,
@@ -11,6 +15,7 @@ import {
   Loader2,
   Lock,
   Mail,
+  Paperclip,
   Plus,
   RefreshCw,
   Shield,
@@ -18,12 +23,12 @@ import {
   Wifi,
   XCircle,
 } from 'lucide-react';
-import type { RemoteImageCacheStats, RemoteImageRule, RemoteImageRuleKind, SettingsData } from '../types/mail';
+import type { RemoteImageCacheStats, RemoteImageRule, RemoteImageRuleKind, SettingsData, SystemStats } from '../types/mail';
 import { api } from '../lib/api';
-import { formatBytes } from '../lib/format';
+import { formatBytes, formatFullDate, providerLabel } from '../lib/format';
 import { ModalDialog } from './ModalDialog';
 
-export type SettingsTab = 'oauth' | 'remoteImages' | 'sync' | 'security' | 'update';
+export type SettingsTab = 'overview' | 'oauth' | 'remoteImages' | 'sync' | 'security' | 'update';
 
 interface SettingsModalProps {
   open: boolean;
@@ -35,13 +40,15 @@ interface SettingsModalProps {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
-  initialTab = 'oauth',
+  initialTab = 'overview',
   onClose,
   onSaved,
   onWhitelistChanged,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [settings, setSettings] = useState<SettingsData | null>(null);
+  const [sysStats, setSysStats] = useState<SystemStats | null>(null);
+  const [loadingStats, setLoadingStats] = useState(false);
 
   // Remote image whitelist & cache
   const [whitelistRules, setWhitelistRules] = useState<RemoteImageRule[]>([]);
@@ -156,10 +163,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const loadSystemStats = async () => {
+    setLoadingStats(true);
+    try {
+      const data = await api.getSystemStats();
+      setSysStats(data);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingStats(false);
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
     setMessage(null);
+    loadSystemStats();
     api.getSettings().then((data) => {
       setSettings(data);
       setNewUsername(data.username || 'admin');
@@ -315,18 +335,257 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       open={open}
       onClose={onClose}
       title="系统设置"
-      subtitle="配置 Outlook / Gmail OAuth 2.0 应用凭证、后台同步周期与主密码"
-      widthClass="w-[min(660px,95vw)]"
+      subtitle="全局存储与数据统计、OAuth 2.0 凭证、远程图片白名单、同步周期与系统更新"
+      widthClass="w-[min(760px,95vw)]"
     >
       <div className="p-5 space-y-4">
         {/* Tabs */}
         <div className="flex gap-1.5 border-b pb-2.5 flex-wrap" style={{ borderColor: 'var(--border-subtle)' }}>
+          <TabBtn active={tab === 'overview'} icon={BarChart3} label="总览统计" onClick={() => { setTab('overview'); setMessage(null); loadSystemStats(); }} />
           <TabBtn active={tab === 'oauth'} icon={Shield} label="OAuth 2.0 配置" onClick={() => { setTab('oauth'); setMessage(null); }} />
           <TabBtn active={tab === 'remoteImages'} icon={ImageIcon} label="远程图片" onClick={() => { setTab('remoteImages'); setMessage(null); }} />
           <TabBtn active={tab === 'sync'} icon={RefreshCw} label="同步周期" onClick={() => { setTab('sync'); setMessage(null); }} />
           <TabBtn active={tab === 'security'} icon={Lock} label="账号与密码" onClick={() => { setTab('security'); setMessage(null); }} />
           <TabBtn active={tab === 'update'} icon={ArrowUpCircle} label="系统更新" onClick={() => { setTab('update'); setMessage(null); }} />
         </div>
+
+        {tab === 'overview' && (
+          <div className="space-y-4">
+            {/* Header Bar */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                数据目录：<code className="font-mono">{sysStats?.dataDir || '-'}</code>
+              </div>
+              <button
+                type="button"
+                disabled={loadingStats}
+                onClick={loadSystemStats}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-60"
+                style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+              >
+                <RefreshCw size={12} className={loadingStats ? 'animate-spin' : ''} />
+                <span>{loadingStats ? '统计中…' : '刷新统计'}</span>
+              </button>
+            </div>
+
+            {!sysStats && loadingStats ? (
+              <div className="py-10 flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                <Loader2 size={15} className="animate-spin" />
+                <span>正在汇总全部账号数据与磁盘容量…</span>
+              </div>
+            ) : sysStats ? (
+              <>
+                {/* Top 4 KPI Cards */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <StatKpiCard
+                    icon={HardDrive}
+                    iconColor="#3b82f6"
+                    label="总占用空间"
+                    value={formatBytes(sysStats.totalBytes)}
+                    sub={`${sysStats.accountCount} 个账号 · ${sysStats.totalShards} 个分片库`}
+                  />
+                  <StatKpiCard
+                    icon={Mail}
+                    iconColor="#0b6ef3"
+                    label="本地邮件总数"
+                    value={sysStats.totalMessages.toLocaleString()}
+                    sub={`未读 ${sysStats.unreadMessages.toLocaleString()} · 文件夹 ${sysStats.totalFolders}`}
+                  />
+                  <StatKpiCard
+                    icon={Paperclip}
+                    iconColor="#10b981"
+                    label="附件总容量"
+                    value={formatBytes(sysStats.attachmentsBytes)}
+                    sub={`共 ${sysStats.attachmentsCount.toLocaleString()} 个文件 · 草稿 ${sysStats.totalDrafts}`}
+                  />
+                  <StatKpiCard
+                    icon={BookUser}
+                    iconColor="#f59e0b"
+                    label="通讯录与缓存"
+                    value={`${sysStats.contactsCount.toLocaleString()} 位`}
+                    sub={`图片缓存 ${sysStats.remoteImagesCount} 张 (${formatBytes(sysStats.remoteImagesBytes)})`}
+                  />
+                </div>
+
+                {/* Stacked Storage Distribution Bar */}
+                {(() => {
+                  const total = sysStats.totalBytes || 0;
+                  const metaAndMaster = sysStats.metaDbBytes + sysStats.masterDbBytes;
+                  const pct = (part: number) =>
+                    total > 0 ? Math.max(part > 0 ? 2 : 0, Math.round((part / total) * 100)) : 0;
+                  return (
+                    <div
+                      className="p-4 rounded-xl border space-y-2.5 text-xs"
+                      style={{ background: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold flex items-center gap-1.5">
+                          <Database size={15} style={{ color: 'var(--accent)' }} />
+                          存储构成分布
+                        </span>
+                        <span className="font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          {formatBytes(total)}
+                        </span>
+                      </div>
+
+                      <div
+                        className="h-2.5 w-full rounded-full overflow-hidden flex"
+                        style={{ background: 'var(--border-subtle)' }}
+                      >
+                        {sysStats.mailDbBytes > 0 && (
+                          <div
+                            title={`邮件正文库：${formatBytes(sysStats.mailDbBytes)}`}
+                            style={{ width: `${pct(sysStats.mailDbBytes)}%`, background: '#3b82f6' }}
+                          />
+                        )}
+                        {sysStats.attachmentsBytes > 0 && (
+                          <div
+                            title={`本地附件：${formatBytes(sysStats.attachmentsBytes)}`}
+                            style={{ width: `${pct(sysStats.attachmentsBytes)}%`, background: '#10b981' }}
+                          />
+                        )}
+                        {sysStats.remoteImagesBytes > 0 && (
+                          <div
+                            title={`远程图片缓存：${formatBytes(sysStats.remoteImagesBytes)}`}
+                            style={{ width: `${pct(sysStats.remoteImagesBytes)}%`, background: '#f59e0b' }}
+                          />
+                        )}
+                        {metaAndMaster > 0 && (
+                          <div
+                            title={`索引与系统库：${formatBytes(metaAndMaster)}`}
+                            style={{ width: `${pct(metaAndMaster)}%`, background: '#8b5cf6' }}
+                          />
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-blue-500 shrink-0" />
+                          <span className="truncate">邮件库：{formatBytes(sysStats.mailDbBytes)}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 shrink-0" />
+                          <span className="truncate">附件：{formatBytes(sysStats.attachmentsBytes)}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-amber-500 shrink-0" />
+                          <span className="truncate">图片缓存：{formatBytes(sysStats.remoteImagesBytes)}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-violet-500 shrink-0" />
+                          <span className="truncate">系统/索引：{formatBytes(metaAndMaster)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Per-Account Breakdown */}
+                <div
+                  className="p-4 rounded-xl border space-y-2.5 text-xs"
+                  style={{ background: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold">各邮箱账号明细（共 {sysStats.accounts.length} 个）</span>
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      白名单规则 {sysStats.whitelistRulesCount} 条
+                      {sysStats.syncingCount > 0 ? ` · ${sysStats.syncingCount} 个正在同步` : ''}
+                    </span>
+                  </div>
+
+                  {sysStats.accounts.length === 0 ? (
+                    <div className="py-4 text-center" style={{ color: 'var(--text-muted)' }}>
+                      尚未添加任何邮箱账号
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {sysStats.accounts.map((acc) => {
+                        const share =
+                          sysStats.totalBytes > 0
+                            ? Math.max(acc.totalBytes > 0 ? 2 : 0, Math.round((acc.totalBytes / sysStats.totalBytes) * 100))
+                            : 0;
+                        return (
+                          <div
+                            key={acc.id}
+                            className="p-3 rounded-lg border space-y-2"
+                            style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                                  style={{ backgroundColor: acc.color || 'var(--accent)' }}
+                                />
+                                <span className="font-semibold truncate">{acc.displayName}</span>
+                                <span className="truncate font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                  {acc.email}
+                                </span>
+                                <span
+                                  className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0"
+                                  style={{ background: 'var(--bg-app)', color: 'var(--text-secondary)' }}
+                                >
+                                  {providerLabel(acc.provider)}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {acc.syncing ? (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10.5px] bg-blue-500/15 text-blue-500 font-medium">
+                                    <Loader2 size={10} className="animate-spin" /> 同步中
+                                  </span>
+                                ) : acc.lastError ? (
+                                  <span
+                                    title={acc.lastError}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10.5px] bg-red-500/15 text-red-500 font-medium"
+                                  >
+                                    <AlertCircle size={10} /> 异常
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10.5px] bg-emerald-500/15 text-emerald-500 font-medium">
+                                    <CheckCircle2 size={10} /> 正常
+                                  </span>
+                                )}
+                                <span className="font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                  {formatBytes(acc.totalBytes)}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="h-1.5 w-full rounded-full overflow-hidden" style={{ background: 'var(--border-subtle)' }}>
+                              <div
+                                className="h-full rounded-full"
+                                style={{ width: `${share}%`, backgroundColor: acc.color || 'var(--accent)' }}
+                              />
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                              <div className="flex items-center gap-3 flex-wrap">
+                                <span>
+                                  邮件 <strong style={{ color: 'var(--text-primary)' }}>{acc.totalMessages.toLocaleString()}</strong>
+                                  {acc.unreadMessages > 0 ? `（未读 ${acc.unreadMessages.toLocaleString()}）` : ''}
+                                </span>
+                                <span>文件夹 {acc.folderCount}</span>
+                                <span>
+                                  附件 {acc.attachmentsCount} ({formatBytes(acc.attachmentsBytes)})
+                                </span>
+                                <span>
+                                  缓存图 {acc.remoteImagesCount} ({formatBytes(acc.remoteImagesBytes)})
+                                </span>
+                                <span>分片 {acc.shardsCount}</span>
+                              </div>
+                              <span style={{ color: 'var(--text-muted)' }}>
+                                {acc.lastSyncAt ? `同步于 ${formatFullDate(acc.lastSyncAt)}` : '尚未同步'}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : null}
+          </div>
+        )}
 
         {tab === 'oauth' && (
           <form onSubmit={handleSaveOAuth} className="space-y-4">
@@ -887,6 +1146,30 @@ const ConnectivityBox: React.FC<{
         </div>
       </div>
     ))}
+  </div>
+);
+
+const StatKpiCard: React.FC<{
+  icon: React.ComponentType<{ size?: number; style?: React.CSSProperties }>;
+  iconColor: string;
+  label: string;
+  value: string;
+  sub: string;
+}> = ({ icon: Icon, iconColor, label, value, sub }) => (
+  <div
+    className="p-3 rounded-xl border space-y-1"
+    style={{ background: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}
+  >
+    <div className="flex items-center justify-between gap-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+      <span>{label}</span>
+      <Icon size={14} style={{ color: iconColor }} />
+    </div>
+    <div className="text-base font-bold font-mono tracking-tight" style={{ color: 'var(--text-primary)' }}>
+      {value}
+    </div>
+    <div className="text-[10.5px] truncate" style={{ color: 'var(--text-secondary)' }} title={sub}>
+      {sub}
+    </div>
   </div>
 );
 

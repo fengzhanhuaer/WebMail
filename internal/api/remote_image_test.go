@@ -500,3 +500,75 @@ func TestInlineAttachmentSignedTokenAndBackgroundURLs(t *testing.T) {
 		t.Fatalf("expected 401 for unsigned attachment without cookie, got %d", unauthRec.Code)
 	}
 }
+
+func TestSystemStatsAggregatesAcrossAccounts(t *testing.T) {
+	srv := newTestServer(t)
+	h := srv.Handler()
+	cookies := loginTestCookies(t, h)
+
+	a1 := seedTestAccount(t, srv, "gmail", "one@gmail.com")
+	a2 := seedTestAccount(t, srv, "qq", "two@qq.com")
+
+	f1, err := srv.Store.UpsertFolder(&db.Folder{
+		ID: uuid.NewString(), AccountID: a1.ID, RemoteName: "INBOX", DisplayName: "收件箱", Role: "inbox", SortOrder: 10,
+	})
+	if err != nil {
+		t.Fatalf("f1: %v", err)
+	}
+	f2, err := srv.Store.UpsertFolder(&db.Folder{
+		ID: uuid.NewString(), AccountID: a2.ID, RemoteName: "INBOX", DisplayName: "收件箱", Role: "inbox", SortOrder: 10,
+	})
+	if err != nil {
+		t.Fatalf("f2: %v", err)
+	}
+
+	if err := srv.Store.UpsertMessage(&db.MessageDetail{
+		MessageSummary: db.MessageSummary{
+			ID: uuid.NewString(), AccountID: a1.ID, FolderID: f1.ID, UID: 1,
+			Subject: "Msg 1", FromEmail: "x@example.com", Date: time.Now().UTC(), IsSeen: false,
+		},
+		BodyText: "hello one",
+	}); err != nil {
+		t.Fatalf("m1: %v", err)
+	}
+	if err := srv.Store.UpsertMessage(&db.MessageDetail{
+		MessageSummary: db.MessageSummary{
+			ID: uuid.NewString(), AccountID: a2.ID, FolderID: f2.ID, UID: 1,
+			Subject: "Msg 2", FromEmail: "y@example.com", Date: time.Now().UTC(), IsSeen: true,
+		},
+		BodyText: "hello two",
+	}); err != nil {
+		t.Fatalf("m2: %v", err)
+	}
+	_ = srv.Store.RefreshFolderCounts(a1.ID, f1.ID)
+	_ = srv.Store.RefreshFolderCounts(a2.ID, f2.ID)
+	_, _ = srv.Store.UpsertManualContact(&db.Contact{Name: "测试人", Email: "contact@example.com"})
+	_ = srv.Store.AddRemoteImageWhitelist([]string{"github.com"}, db.WhitelistKindSender)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/system/stats", nil)
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("system stats failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var stats db.SystemStats
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if stats.AccountCount != 2 || len(stats.Accounts) != 2 {
+		t.Fatalf("expected 2 accounts, got %+v", stats)
+	}
+	if stats.TotalMessages != 2 || stats.UnreadMessages != 1 {
+		t.Fatalf("expected 2 messages (1 unread), got total=%d unread=%d", stats.TotalMessages, stats.UnreadMessages)
+	}
+	if stats.ContactsCount != 1 || stats.WhitelistRulesCount != 1 {
+		t.Fatalf("expected 1 contact & 1 whitelist rule, got contacts=%d whitelist=%d", stats.ContactsCount, stats.WhitelistRulesCount)
+	}
+	if stats.TotalBytes <= 0 || stats.MasterDBBytes <= 0 || stats.MailDBBytes <= 0 {
+		t.Fatalf("expected positive storage bytes, got %+v", stats)
+	}
+}
