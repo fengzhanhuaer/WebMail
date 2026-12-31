@@ -482,9 +482,9 @@ func (s *ClientService) syncGraphFolder(
 				continue
 			}
 
-			// If this folder was migrated from IMAP, link already-downloaded emails by RFC 5322 Message-ID
-			// without re-downloading MIME or inserting duplicate rows.
-			if midKey := strings.ToLower(strings.TrimSpace(gm.InternetMessageID)); midKey != "" {
+			// If this folder was migrated from IMAP, link already-downloaded emails by normalized RFC 5322 Message-ID
+			// (stripping angle brackets since go-message/mail strips "<...>" while Graph keeps them).
+			if midKey := db.NormalizeMessageIDHeader(gm.InternetMessageID); midKey != "" {
 				if existingUID, ok := byMsgIDHeader[midKey]; ok {
 					_ = s.Store.UpsertGraphMessageMapping(acc.ID, folder.ID, existingUID, gm.ID)
 					byGraphID[gm.ID] = existingUID
@@ -552,6 +552,11 @@ func (s *ClientService) syncGraphFolder(
 			break
 		}
 		nextURL = pageResp.NextLink
+	}
+
+	// Clean up any duplicate rows left over from an earlier un-normalized IMAP->Graph migration
+	if deduped, _ := s.Store.DeduplicateFolderByMessageID(acc.ID, folder.ID); deduped > 0 {
+		applog.Info("sync", fmt.Sprintf("已自动合并清理 %s/%s 中 %d 封重复迁移邮件", acc.Email, folder.DisplayName, deduped))
 	}
 
 	_ = s.Store.UpdateFolderSyncState(acc.ID, folder.ID, 1, uint32(len(byGraphID)), completedAll)

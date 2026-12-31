@@ -280,7 +280,8 @@ func TestGraphMailSeamlessUpgradeFromExistingIMAPFolderWithoutDuplicates(t *test
 			ID: "msg-existing-1", AccountID: acc.ID, FolderID: imapInbox.ID, UID: 42,
 			Subject: "Old IMAP Mail", FromEmail: "old@example.com", IsSeen: true,
 		},
-		MessageIDHeader: "<old-imap-msg@example.com>",
+		// go-message/mail's h.MessageID() strips angle brackets, whereas Graph includes "<...>"
+		MessageIDHeader: "old-imap-msg@example.com",
 	}); err != nil {
 		t.Fatalf("upsert existing imap msg: %v", err)
 	}

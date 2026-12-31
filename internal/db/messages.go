@@ -120,6 +120,16 @@ func (s *Store) ListFolderUIDs(accountID, folderID string) (map[uint32]struct{},
 	return uids, nil
 }
 
+// NormalizeMessageIDHeader strips surrounding whitespace and angle brackets ("<...>")
+// and lowercases RFC 5322 Message-IDs so IMAP (go-message/mail stripped) and Graph API
+// (angle-bracketed internetMessageId) match identically.
+func NormalizeMessageIDHeader(mid string) string {
+	s := strings.TrimSpace(mid)
+	s = strings.TrimPrefix(s, "<")
+	s = strings.TrimSuffix(s, ">")
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
 // ListFolderMessageIDHeaders returns a map of normalized RFC 5322 Message-ID headers to local UIDs
 // across all shards for a folder, enabling seamless deduplication when migrating a folder from IMAP to Graph.
 func (s *Store) ListFolderMessageIDHeaders(accountID, folderID string) (map[string]uint32, error) {
@@ -137,7 +147,7 @@ func (s *Store) ListFolderMessageIDHeaders(accountID, folderID string) (map[stri
 			var mid string
 			var uid uint32
 			if err := rows.Scan(&mid, &uid); err == nil {
-				key := strings.ToLower(strings.TrimSpace(mid))
+				key := NormalizeMessageIDHeader(mid)
 				if key != "" {
 					out[key] = uid
 				}
@@ -146,6 +156,74 @@ func (s *Store) ListFolderMessageIDHeaders(accountID, folderID string) (map[stri
 		_ = rows.Close()
 	}
 	return out, nil
+}
+
+// DeduplicateFolderByMessageID removes duplicate messages within a folder that share the exact same
+// normalized Message-ID (e.g. from an earlier IMAP->Graph upgrade), preserving the Graph-mapped copy.
+func (s *Store) DeduplicateFolderByMessageID(accountID, folderID string) (int, error) {
+	_, byUID, _ := s.ListFolderGraphIDs(accountID, folderID)
+	p, handles, infos, err := s.allShardHandles(accountID)
+	if err != nil {
+		return 0, err
+	}
+	type candidate struct {
+		shardIdx int
+		id       string
+		uid      uint32
+		hasGraph bool
+	}
+	groups := make(map[string][]candidate)
+	for i, sdb := range handles {
+		rows, err := sdb.Query(`SELECT id, uid, message_id_header FROM messages WHERE folder_id = ? AND message_id_header != ''`, folderID)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var id, mid string
+			var uid uint32
+			if err := rows.Scan(&id, &uid, &mid); err == nil {
+				key := NormalizeMessageIDHeader(mid)
+				if key == "" {
+					continue
+				}
+				_, hasGraph := byUID[uid]
+				groups[key] = append(groups[key], candidate{shardIdx: i, id: id, uid: uid, hasGraph: hasGraph})
+			}
+		}
+		_ = rows.Close()
+	}
+
+	deleted := 0
+	for _, list := range groups {
+		if len(list) <= 1 {
+			continue
+		}
+		// Keep the copy with a Graph mapping (or the first copy if none mapped)
+		keepIdx := 0
+		for i, c := range list {
+			if c.hasGraph {
+				keepIdx = i
+				break
+			}
+		}
+		for i, c := range list {
+			if i == keepIdx {
+				continue
+			}
+			sdb := handles[c.shardIdx]
+			_, _ = sdb.Exec(`DELETE FROM messages_fts WHERE message_id = ?`, c.id)
+			if res, err := sdb.Exec(`DELETE FROM messages WHERE id = ?`, c.id); err == nil {
+				if n, _ := res.RowsAffected(); n > 0 {
+					deleted += int(n)
+					s.recordShardStats(p, infos[c.shardIdx].ShardIndex)
+				}
+			}
+		}
+	}
+	if deleted > 0 {
+		_ = s.RefreshFolderCounts(accountID, folderID)
+	}
+	return deleted, nil
 }
 
 func (s *Store) UpsertMessage(m *MessageDetail) error {
