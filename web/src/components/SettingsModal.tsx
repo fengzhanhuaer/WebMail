@@ -1044,28 +1044,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </pre>
                 )}
 
-                {verInfo?.supported ? (
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      disabled={applyingUpdate}
-                      onClick={handleApplyUpdate}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
-                      style={{ background: updateCheck.updateAvailable ? '#16a34a' : 'var(--accent)' }}
-                    >
-                      {applyingUpdate ? <Loader2 size={14} className="animate-spin" /> : <ArrowUpCircle size={14} />}
-                      <span>
-                        {applyingUpdate
-                          ? '正在下载校验并重启…'
-                          : updateCheck.updateAvailable
-                            ? '一键更新并原地重启'
-                            : '重新下载并覆盖当前版本'}
-                      </span>
-                    </button>
-                  </div>
+                {updateCheck.updateAvailable ? (
+                  verInfo?.supported ? (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={applyingUpdate}
+                        onClick={handleApplyUpdate}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                        style={{ background: '#16a34a' }}
+                      >
+                        {applyingUpdate ? <Loader2 size={14} className="animate-spin" /> : <ArrowUpCircle size={14} />}
+                        <span>
+                          {applyingUpdate ? '正在下载校验并重启…' : '一键更新并原地重启'}
+                        </span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={{ color: 'var(--text-muted)' }}>
+                      当前运行平台（{verInfo?.goos}/{verInfo?.goarch}）暂不支持一键自更新，仅支持 Linux amd64。
+                    </div>
+                  )
                 ) : (
-                  <div style={{ color: 'var(--text-muted)' }}>
-                    当前运行平台（{verInfo?.goos}/{verInfo?.goarch}）暂不支持一键自更新，仅支持 Linux amd64/arm64。
+                  <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
+                    <CheckCircle2 size={14} />
+                    <span>当前已是最新版本，无需更新。</span>
                   </div>
                 )}
               </div>
