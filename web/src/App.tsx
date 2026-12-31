@@ -126,6 +126,62 @@ export default function App() {
     }
   }, [showToast]);
 
+  // Listen for OAuth completion from new-tab callback (via postMessage, BroadcastChannel, and storage fallback)
+  const lastOAuthEventTsRef = useRef<number>(0);
+  useEffect(() => {
+    const handleOAuthPayload = (payload: any) => {
+      if (!payload || payload.type !== 'webmail:oauth_result') return;
+      const ts = Number(payload.ts || 0);
+      if (ts && ts <= lastOAuthEventTsRef.current) return;
+      if (ts) lastOAuthEventTsRef.current = ts;
+
+      if (payload.status === 'success') {
+        showToast(`OAuth 2.0 授权成功：${payload.message || '账号已更新并开始同步'}`);
+        setAddAccountOpen(false);
+        api
+          .listAccounts()
+          .then((res) => setAccounts(res.accounts || []))
+          .catch(() => {});
+        api
+          .getFolderSummary()
+          .then((res) => setUnified(res.unified || EMPTY_UNIFIED))
+          .catch(() => {});
+      } else {
+        showToast(`OAuth 2.0 授权失败：${payload.message || '未知错误'}`, 'err');
+      }
+    };
+
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== window.location.origin) return;
+      handleOAuthPayload(e.data);
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== 'webmail_oauth_event' || !e.newValue) return;
+      try {
+        handleOAuthPayload(JSON.parse(e.newValue));
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener('message', onMessage);
+    window.addEventListener('storage', onStorage);
+    let bc: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel('webmail_oauth');
+        bc.onmessage = (ev) => handleOAuthPayload(ev.data);
+      } catch {
+        bc = null;
+      }
+    }
+    return () => {
+      window.removeEventListener('message', onMessage);
+      window.removeEventListener('storage', onStorage);
+      bc?.close();
+    };
+  }, [showToast]);
+
   // Debounce search query
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(searchQuery.trim()), 260);

@@ -271,10 +271,35 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
   const handleReauthorizeOAuth = async () => {
     setOauthRedirecting(true);
     setFeedback(null);
+    // Open the new tab synchronously inside the click gesture so mobile/desktop popup blockers allow it
+    const authWin = window.open('about:blank', '_blank');
+    if (authWin) {
+      try {
+        authWin.document.write(
+          '<!doctype html><meta charset="utf-8"><title>正在前往授权登录...</title><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;color:#475569">正在跳转至 OAuth 2.0 授权页面，请稍候…</body>'
+        );
+      } catch {
+        // ignore
+      }
+    }
     try {
       const res = await api.startOAuth(account.provider, account.id);
-      window.location.href = res.authUrl;
+      if (authWin && !authWin.closed) {
+        authWin.location.href = res.authUrl;
+        setFeedback({
+          type: 'ok',
+          text: '已在新页面打开 OAuth 2.0 授权登录，请在新标签页完成授权，成功后将自动更新此账号。',
+        });
+        setOauthRedirecting(false);
+      } else {
+        window.location.href = res.authUrl;
+      }
     } catch (err: any) {
+      try {
+        authWin?.close();
+      } catch {
+        // ignore
+      }
       setFeedback({ type: 'err', text: err.message || '发起 OAuth 2.0 授权失败' });
       setOauthRedirecting(false);
     }

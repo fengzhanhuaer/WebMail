@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"html"
 	"net/http"
 	"strings"
 	"time"
@@ -558,12 +561,12 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	if errDesc := r.URL.Query().Get("error_description"); errDesc != "" {
 		errCode := r.URL.Query().Get("error")
 		applog.Error("oauth", "OAuth 服务商返回错误 ("+prov+")", errCode+": "+errDesc)
-		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", errDesc), http.StatusFound)
+		writeOAuthCallbackPage(w, "error", errDesc)
 		return
 	}
 	if errCode := r.URL.Query().Get("error"); errCode != "" {
 		applog.Error("oauth", "OAuth 服务商返回错误 ("+prov+")", errCode)
-		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", errCode), http.StatusFound)
+		writeOAuthCallbackPage(w, "error", errCode)
 		return
 	}
 
@@ -571,7 +574,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
 	if state == "" || code == "" {
 		applog.Error("oauth", "OAuth 回调缺少 state 或 code 参数 ("+prov+")", r.URL.RawQuery)
-		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", "缺少 OAuth 回调参数"), http.StatusFound)
+		writeOAuthCallbackPage(w, "error", "缺少 OAuth 回调参数")
 		return
 	}
 
@@ -581,18 +584,18 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	res, err := s.OAuth.HandleCallback(ctx, prov, state, code)
 	if err != nil {
 		applog.Error("oauth", "OAuth 回调处理失败 ("+prov+")", err.Error())
-		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", err.Error()), http.StatusFound)
+		writeOAuthCallbackPage(w, "error", err.Error())
 		return
 	}
 
 	accEnc, err := s.Vault.Encrypt(res.Token.AccessToken)
 	if err != nil {
-		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", "加密 Token 失败"), http.StatusFound)
+		writeOAuthCallbackPage(w, "error", "加密 Token 失败")
 		return
 	}
 	refEnc, err := s.Vault.Encrypt(res.Token.RefreshToken)
 	if err != nil {
-		http.Redirect(w, r, oauth.BuildCallbackRedirect("error", "加密 Refresh Token 失败"), http.StatusFound)
+		writeOAuthCallbackPage(w, "error", "加密 Refresh Token 失败")
 		return
 	}
 	expiry := res.Token.Expiry
@@ -638,7 +641,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:       time.Now().UTC(),
 		}
 		if err := s.Store.CreateAccount(acc); err != nil {
-			http.Redirect(w, r, oauth.BuildCallbackRedirect("error", "保存账号失败"), http.StatusFound)
+			writeOAuthCallbackPage(w, "error", "保存账号失败")
 			return
 		}
 		targetID = acc.ID
@@ -648,5 +651,96 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	s.Syncer.Broadcast(mail.Event{Type: "accounts_changed", AccountID: targetID})
 	s.Syncer.TriggerAccountSync(targetID)
 
-	http.Redirect(w, r, oauth.BuildCallbackRedirect("success", res.Email), http.StatusFound)
+	writeOAuthCallbackPage(w, "success", res.Email)
+}
+
+func writeOAuthCallbackPage(w http.ResponseWriter, status, msg string) {
+	isOK := status == "success"
+	title := "OAuth 2.0 授权成功"
+	subtitle := "账号已完成授权并开始后台同步，您可以关闭此页面返回 WebMail。"
+	accent := "#16a34a"
+	icon := "✓"
+	if !isOK {
+		title = "OAuth 2.0 授权失败"
+		subtitle = "请返回 WebMail 重试授权或检查运行日志。"
+		accent = "#dc2626"
+		icon = "✕"
+	}
+
+	payloadJSON, _ := json.Marshal(map[string]any{
+		"type":    "webmail:oauth_result",
+		"status":  status,
+		"message": msg,
+		"ts":      time.Now().UnixMilli(),
+	})
+	_ = oauth.BuildCallbackRedirect
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprintf(w, `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>%s - WebMail</title>
+  <style>
+    body { margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center; background: #f4f6fa; color: #0f172a; font-family: "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif; padding: 20px; box-sizing: border-box; }
+    .card { width: min(440px, 100%%); background: #fff; border: 1px solid #dbe2ee; border-radius: 16px; padding: 28px 24px; text-align: center; box-shadow: 0 12px 36px rgba(15,23,42,0.08); }
+    .badge { width: 48px; height: 48px; border-radius: 999px; margin: 0 auto 14px; display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 700; color: #fff; background: %s; }
+    h1 { margin: 0 0 8px; font-size: 18px; }
+    p { margin: 0 0 12px; font-size: 13px; color: #475569; line-height: 1.6; word-break: break-word; }
+    .detail { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; font-size: 12px; color: #334155; margin-bottom: 18px; word-break: break-all; }
+    .actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+    a, button { appearance: none; border: 1px solid #cbd5e1; background: #fff; color: #0f172a; padding: 8px 16px; border-radius: 10px; font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; }
+    .primary { background: #0b6ef3; border-color: #0b6ef3; color: #fff; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">%s</div>
+    <h1>%s</h1>
+    <p>%s</p>
+    <div class="detail">%s</div>
+    <div class="actions">
+      <button type="button" class="primary" onclick="window.close()">关闭此页面</button>
+      <a href="/">返回 WebMail</a>
+    </div>
+  </div>
+  <script>
+    (function () {
+      try { window.history.replaceState({}, '', '/'); } catch (e) {}
+      var payload = %s;
+      var notifiedOpener = false;
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage(payload, window.location.origin);
+          notifiedOpener = true;
+        }
+      } catch (e) {}
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          var bc = new BroadcastChannel('webmail_oauth');
+          bc.postMessage(payload);
+          bc.close();
+        }
+      } catch (e) {}
+      try {
+        localStorage.setItem('webmail_oauth_event', JSON.stringify(payload));
+      } catch (e) {}
+      if (payload.status === 'success') {
+        setTimeout(function () { window.close(); }, notifiedOpener ? 600 : 900);
+      }
+    })();
+  </script>
+</body>
+</html>`,
+		html.EscapeString(title),
+		accent,
+		icon,
+		html.EscapeString(title),
+		html.EscapeString(subtitle),
+		html.EscapeString(msg),
+		string(payloadJSON),
+	)
 }

@@ -98,10 +98,35 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const handleOAuthConnect = async () => {
     setStatusMsg(null);
     setSaving(true);
+    // Open the new tab synchronously inside the click gesture so mobile/desktop popup blockers allow it
+    const authWin = window.open('about:blank', '_blank');
+    if (authWin) {
+      try {
+        authWin.document.write(
+          '<!doctype html><meta charset="utf-8"><title>正在前往授权登录...</title><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;color:#475569">正在跳转至 OAuth 2.0 授权页面，请稍候…</body>'
+        );
+      } catch {
+        // ignore cross-origin restrictions
+      }
+    }
     try {
       const res = await api.startOAuth(selectedId);
-      window.location.href = res.authUrl;
+      if (authWin && !authWin.closed) {
+        authWin.location.href = res.authUrl;
+        setStatusMsg({
+          type: 'ok',
+          text: '已在新页面打开授权登录，请在新标签页完成授权，成功后当前页面将自动刷新。',
+        });
+        setSaving(false);
+      } else {
+        window.location.href = res.authUrl;
+      }
     } catch (err: any) {
+      try {
+        authWin?.close();
+      } catch {
+        // ignore
+      }
       setStatusMsg({ type: 'err', text: err.message || '无法发起 OAuth 2.0 授权' });
       setSaving(false);
     }

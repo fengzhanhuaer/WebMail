@@ -245,7 +245,7 @@ func (m *Manager) StartAuth(providerID, accountID, baseURL string) (string, erro
 		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
 	}
 	if providerID == "gmail" {
-		opts = append(opts, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"))
+		opts = append(opts, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "select_account consent"))
 	} else if providerID == "outlook" {
 		// Request multi-resource consent (IMAP/SMTP + Microsoft Graph Contacts.Read) at authorize time.
 		// Entra ID issues a refresh token valid for both resources, while the initial access token covers Outlook mail.
