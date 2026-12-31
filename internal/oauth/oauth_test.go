@@ -251,4 +251,17 @@ func TestOutlookEnsureAccessTokenRefreshesWithSingleResourceScope(t *testing.T) 
 	if err != nil || tok3 != "fresh-outlook-access-token" || calls.Load() != 2 {
 		t.Fatalf("expected forced refresh, got tok=%q err=%v calls=%d", tok3, err, calls.Load())
 	}
+
+	// Re-auth StartAuth for an existing account should include login_hint=acc.Email
+	reauthURLStr, err := mgr.StartAuth("outlook", acc.ID, "https://mail.example.com")
+	if err != nil {
+		t.Fatalf("StartAuth(reauth): %v", err)
+	}
+	parsedReauth, err := url.Parse(reauthURLStr)
+	if err != nil {
+		t.Fatalf("parse reauth URL: %v", err)
+	}
+	if got := parsedReauth.Query().Get("login_hint"); got != "jensen@outlook.com" {
+		t.Fatalf("expected login_hint=jensen@outlook.com on re-auth, got %q", got)
+	}
 }

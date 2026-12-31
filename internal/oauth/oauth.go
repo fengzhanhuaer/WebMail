@@ -246,6 +246,15 @@ func (m *Manager) StartAuth(providerID, accountID, baseURL string) (string, erro
 		oauth2.SetAuthURLParam("code_challenge", challenge),
 		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
 	}
+	var loginHint string
+	if accountID != "" {
+		if existing, err := m.store.GetAccount(accountID); err == nil && existing != nil {
+			loginHint = strings.TrimSpace(existing.Email)
+		}
+	}
+	if loginHint != "" {
+		opts = append(opts, oauth2.SetAuthURLParam("login_hint", loginHint))
+	}
 	if providerID == "gmail" {
 		opts = append(opts, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "select_account consent"))
 	} else if providerID == "outlook" {
@@ -311,7 +320,10 @@ func (m *Manager) HandleCallback(ctx context.Context, providerID, state, code st
 		return nil, fmt.Errorf("交换 OAuth Token 失败: %w", err)
 	}
 
-	email, name := extractProfileFromToken(ctx, providerID, tok)
+	email, name, idClaimsDiag := extractProfileFromToken(ctx, providerID, tok)
+	if idClaimsDiag != "" {
+		applog.Info("oauth", fmt.Sprintf("解析 %s OAuth 身份声明: %s", providerID, email), idClaimsDiag)
+	}
 	if email == "" {
 		return nil, errors.New("无法从 OAuth 授权信息中读取邮箱地址，请确认已授予 email/openid 权限")
 	}
@@ -545,18 +557,26 @@ func (m *Manager) EnsureGraphAccessToken(ctx context.Context, acc *db.Account, g
 }
 
 // extractProfileFromToken reads email & name from OIDC id_token JWT claims, with userinfo fallback.
-func extractProfileFromToken(ctx context.Context, providerID string, tok *oauth2.Token) (email, name string) {
+// It also returns a non-secret summary of identity claims (email / preferred_username / upn) for diagnostics.
+func extractProfileFromToken(ctx context.Context, providerID string, tok *oauth2.Token) (email, name, diag string) {
 	if rawID, ok := tok.Extra("id_token").(string); ok && rawID != "" {
 		parts := strings.Split(rawID, ".")
 		if len(parts) >= 2 {
 			if payload, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
 				var claims map[string]any
 				if json.Unmarshal(payload, &claims) == nil {
+					var diagParts []string
 					for _, k := range []string{"email", "preferred_username", "upn"} {
-						if v, ok := claims[k].(string); ok && strings.Contains(v, "@") {
-							email = strings.TrimSpace(v)
-							break
+						if v, ok := claims[k].(string); ok && strings.TrimSpace(v) != "" {
+							v = strings.TrimSpace(v)
+							diagParts = append(diagParts, k+"="+v)
+							if email == "" && strings.Contains(v, "@") {
+								email = v
+							}
 						}
+					}
+					if len(diagParts) > 0 {
+						diag = strings.Join(diagParts, " ")
 					}
 					if v, ok := claims["name"].(string); ok {
 						name = strings.TrimSpace(v)
@@ -566,7 +586,7 @@ func extractProfileFromToken(ctx context.Context, providerID string, tok *oauth2
 		}
 	}
 	if email != "" {
-		return email, name
+		return email, name, diag
 	}
 
 	// Fallback: call Google userinfo endpoint if needed
@@ -583,12 +603,12 @@ func extractProfileFromToken(ctx context.Context, providerID string, tok *oauth2
 					Name  string `json:"name"`
 				}
 				if json.Unmarshal(body, &info) == nil && info.Email != "" {
-					return strings.TrimSpace(info.Email), strings.TrimSpace(info.Name)
+					return strings.TrimSpace(info.Email), strings.TrimSpace(info.Name), diag
 				}
 			}
 		}
 	}
-	return email, name
+	return email, name, diag
 }
 
 func randomBase64URL(n int) string {

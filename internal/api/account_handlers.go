@@ -607,6 +607,13 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	var existing *db.Account
 	if res.AccountID != "" {
 		existing, _ = s.Store.GetAccount(res.AccountID)
+		if existing != nil && !strings.EqualFold(strings.TrimSpace(existing.Email), strings.TrimSpace(res.Email)) {
+			msg := fmt.Sprintf("授权账号不匹配：当前正在为 %s 重新授权，但登录返回的账号是 %s。请重新点击授权并选择 %s，或前往「添加邮箱」新增 %s。",
+				existing.Email, res.Email, existing.Email, res.Email)
+			applog.Error("oauth", "OAuth 重新授权账号不匹配 ("+prov+")", msg)
+			writeOAuthCallbackPage(w, "error", msg)
+			return
+		}
 	}
 	if existing == nil {
 		existing, _ = s.Store.FindAccountByEmailAndProvider(res.Email, prov)

@@ -109,6 +109,9 @@ func (s *ClientService) connectIMAPWithDebug(ctx context.Context, acc *db.Accoun
 		}
 		lastErr = err
 		if attempt >= maxAttempts || ctx.Err() != nil || !isTransientOutlookIMAPAuthErr(err) {
+			if acc.Provider == "outlook" && isTransientOutlookIMAPAuthErr(err) && ctx.Err() == nil {
+				return nil, fmt.Errorf("%w（请检查：① 网页版 Outlook.com「设置 → 邮件 → 转发和 IMAP」已开启“允许设备和应用使用 IMAP”；② 重新授权时登录的微软主账号与 %s 一致，未误选其他账号或非主别名）", err, acc.Email)
+			}
 			return nil, err
 		}
 		wait := retryBackoffs[min(attempt-1, len(retryBackoffs)-1)]
