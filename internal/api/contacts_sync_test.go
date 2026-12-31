@@ -612,3 +612,181 @@ END:VCARD</C:address-data>
 		t.Fatalf("expected strict PROPFIND + sync-collection + multi-vCard GET to add 3 contacts, got %+v", res)
 	}
 }
+
+func TestCardDAVDirectoryGatewayAndNestedDepartments(t *testing.T) {
+	davSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		bodyStr := string(bodyBytes)
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+
+		switch {
+		case r.Method == "PROPFIND" && r.URL.Path == "/.well-known/carddav":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/.well-known/carddav</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:current-user-principal><D:href>/principals/u1/</D:href></D:current-user-principal>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "PROPFIND" && r.URL.Path == "/principals/u1/" && strings.Contains(bodyStr, "directory-gateway"):
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/principals/u1/</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:directory-gateway><D:href>/corp/</D:href></C:directory-gateway>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "PROPFIND" && r.URL.Path == "/principals/u1/":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/principals/u1/</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:addressbook-home-set><D:href>/home/u1/</D:href></C:addressbook-home-set>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "PROPFIND" && r.URL.Path == "/home/u1/":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/home/u1/</D:href>
+    <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/home/u1/contacts/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>个人通讯录</D:displayname>
+        <D:resourcetype><D:collection/><C:addressbook/></D:resourcetype>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "PROPFIND" && r.URL.Path == "/corp/":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/corp/</D:href>
+    <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/corp/finance/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>财务部</D:displayname>
+        <D:resourcetype><D:collection/></D:resourcetype>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "PROPFIND" && r.URL.Path == "/corp/finance/":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/corp/finance/</D:href>
+    <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/corp/finance/team/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>核算组</D:displayname>
+        <D:resourcetype><D:collection/><C:directory/></D:resourcetype>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "REPORT" && r.URL.Path == "/home/u1/contacts/" && strings.Contains(bodyStr, "addressbook-query"):
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/home/u1/contacts/p1.vcf</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:address-data>BEGIN:VCARD
+VERSION:3.0
+FN:个人好友
+EMAIL:friend@ieslab.cn
+END:VCARD</C:address-data>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case r.Method == "REPORT" && r.URL.Path == "/corp/finance/team/" && strings.Contains(bodyStr, `prop-filter name="EMAIL"`):
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/corp/finance/team/c1.vcf</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:address-data>BEGIN:VCARD
+VERSION:3.0
+FN:财务同事
+EMAIL:finance@ieslab.cn
+END:VCARD</C:address-data>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		default:
+			w.WriteHeader(http.StatusNotImplemented)
+		}
+	}))
+	defer davSrv.Close()
+
+	srv := newTestServer(t)
+	srv.Mail.ContactsHTTPClient = davSrv.Client()
+	passEnc, _ := srv.Vault.Encrypt("secret")
+	acc := &db.Account{
+		ID: uuid.NewString(), Provider: "qiye163", DisplayName: "企业邮", Email: "user@ieslab.cn",
+		Color: "#C8161D", AuthMethod: "password", IMAPHost: "imap.qiye.163.com", IMAPPort: 993, IMAPSecurity: "tls",
+		SMTPHost: "smtp.qiye.163.com", SMTPPort: 465, SMTPSecurity: "tls", Username: "user@ieslab.cn",
+		PasswordEnc: passEnc, CardDAVURL: davSrv.URL, SyncEnabled: true, CreatedAt: time.Now().UTC(),
+	}
+	if err := srv.Store.CreateAccount(acc); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	res := srv.Mail.SyncRemoteContacts(t.Context(), acc)
+	if !res.OK || res.Added != 2 {
+		t.Fatalf("expected directory-gateway + nested department sync to add 2 contacts, got %+v", res)
+	}
+	contacts, err := srv.Store.ListContacts("", "")
+	if err != nil {
+		t.Fatalf("list contacts: %v", err)
+	}
+	byEmail := map[string]db.Contact{}
+	for _, c := range contacts {
+		byEmail[c.Email] = c
+	}
+	if c := byEmail["finance@ieslab.cn"]; c.GroupName != "企业通讯录 / 财务部 / 核算组" {
+		t.Fatalf("expected hierarchical department group name, got %q", c.GroupName)
+	}
+}

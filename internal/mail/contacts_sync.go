@@ -455,6 +455,8 @@ func defaultCardDAVCandidates(acc *db.Account) []string {
 		add("https://dav.qq.com/card/")
 		add("https://dav.qq.com/")
 	case "163":
+		add("https://contacts.163.com/.well-known/carddav")
+		add("https://contacts.163.com/")
 		add("https://carddav.163.com/.well-known/carddav")
 		add("https://carddav.163.com/")
 		add("https://dav.163.com/.well-known/carddav")
@@ -601,6 +603,16 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
   </D:prop>
 </D:propfind>`
 
+	// Separate optional probe for RFC CardDAV directory-gateway (enterprise/GAL directory)
+	// so strict servers that return 500 on unknown CardDAV properties never break primary discovery.
+	const propfindDirectoryGateway = `<?xml version="1.0" encoding="utf-8"?>
+<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:prop>
+    <C:directory-gateway/>
+    <C:default-addressbook-URL/>
+  </D:prop>
+</D:propfind>`
+
 	const propfindBooks = `<?xml version="1.0" encoding="utf-8"?>
 <D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
   <D:prop>
@@ -616,6 +628,17 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
     <C:address-data/>
   </D:prop>
   <C:filter/>
+</C:addressbook-query>`
+
+	const reportQueryWithEmailFilter = `<?xml version="1.0" encoding="utf-8"?>
+<C:addressbook-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:prop>
+    <D:getetag/>
+    <C:address-data/>
+  </D:prop>
+  <C:filter>
+    <C:prop-filter name="EMAIL"/>
+  </C:filter>
 </C:addressbook-query>`
 
 	// RFC 6352 §6.3.2: <C:address-data/> is only valid in REPORT, NOT in PROPFIND.
@@ -674,77 +697,192 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
 			continue
 		}
 
-		// Collect addressbook URLs (either directly if user pasted an addressbook URL, or via home-set/principal)
+		// Collect addressbook / directory URLs (either directly, via home-set, directory-gateway, or nested collections)
 		type bookInfo struct {
-			URL  string
-			Name string
+			URL         string
+			Name        string
+			IsDirectory bool
+			Depth       int
 		}
 		var books []bookInfo
 		seenBook := make(map[string]struct{})
-		addBook := func(u, name string) {
-			u = strings.TrimSpace(u)
-			if u == "" {
-				return
-			}
-			if _, ok := seenBook[u]; ok {
-				return
-			}
-			seenBook[u] = struct{}{}
-			books = append(books, bookInfo{URL: u, Name: name})
+		normalizeDAVKey := func(u string) string {
+			return strings.TrimRight(strings.TrimSpace(u), "/")
 		}
-		var homeURLs []string
-		seenHome := make(map[string]struct{})
-		addHome := func(u string) {
+		addBook := func(u, name string, isDir bool, depth int) {
 			u = strings.TrimSpace(u)
-			if u == "" {
+			key := normalizeDAVKey(u)
+			if key == "" {
 				return
 			}
-			if _, ok := seenHome[u]; ok {
+			if _, ok := seenBook[key]; ok {
 				return
 			}
-			seenHome[u] = struct{}{}
-			homeURLs = append(homeURLs, u)
+			seenBook[key] = struct{}{}
+			books = append(books, bookInfo{URL: u, Name: strings.TrimSpace(name), IsDirectory: isDir, Depth: depth})
 		}
+
+		type containerQueueItem struct {
+			URL        string
+			ParentName string
+			Depth      int
+		}
+		var containers []containerQueueItem
+		seenContainer := make(map[string]struct{})
+		addContainer := func(u, parentName string, depth int) {
+			u = strings.TrimSpace(u)
+			key := normalizeDAVKey(u)
+			if key == "" || depth > 5 {
+				return
+			}
+			if _, ok := seenContainer[key]; ok {
+				return
+			}
+			seenContainer[key] = struct{}{}
+			containers = append(containers, containerQueueItem{URL: u, ParentName: strings.TrimSpace(parentName), Depth: depth})
+		}
+
+		var gatewayURLs []string
+		seenGateway := make(map[string]struct{})
+		addGateway := func(u string) {
+			u = strings.TrimSpace(u)
+			key := normalizeDAVKey(u)
+			if key == "" {
+				return
+			}
+			if _, ok := seenGateway[key]; ok {
+				return
+			}
+			seenGateway[key] = struct{}{}
+			gatewayURLs = append(gatewayURLs, u)
+		}
+
 		var principalURL string
+		var discoveryNotes []string
 
 		for _, resp := range ms.Responses {
-			if resp.IsAddressbook() {
-				addBook(resolveDAVHref(baseURL, resp.Href), resp.DisplayName())
+			if resp.IsAddressbook() || resp.IsDirectory() {
+				addBook(resolveDAVHref(baseURL, resp.Href), resp.DisplayName(), resp.IsDirectory(), 0)
 			}
 			for _, h := range resp.AddressbookHomeHrefs() {
-				addHome(resolveDAVHref(baseURL, h))
+				addContainer(resolveDAVHref(baseURL, h), "", 0)
+			}
+			for _, h := range resp.DefaultAddressbookHrefs() {
+				addBook(resolveDAVHref(baseURL, h), resp.DisplayName(), false, 0)
+			}
+			for _, h := range resp.DirectoryGatewayHrefs() {
+				gw := resolveDAVHref(baseURL, h)
+				addGateway(gw)
+				addContainer(gw, "企业通讯录", 0)
 			}
 			if p := resp.PrincipalHref(); p != "" && principalURL == "" {
 				principalURL = resolveDAVHref(baseURL, p)
 			}
 		}
 
-		if len(books) == 0 && len(homeURLs) == 0 && principalURL != "" {
+		if principalURL != "" {
 			st2, data2, base2, err2 := doDAV("PROPFIND", principalURL, "0", propfindHome)
 			if err2 == nil && (st2 == http.StatusMultiStatus || st2 == http.StatusOK) {
 				if ms2, err := parseDAVMultiStatus(data2); err == nil {
 					for _, resp := range ms2.Responses {
 						for _, h := range resp.AddressbookHomeHrefs() {
-							addHome(resolveDAVHref(base2, h))
+							addContainer(resolveDAVHref(base2, h), "", 0)
 						}
 					}
 				}
 			}
 		}
 
-		if len(books) == 0 && len(homeURLs) > 0 {
-			for _, homeURL := range homeURLs {
-				st3, data3, base3, err3 := doDAV("PROPFIND", homeURL, "1", propfindBooks)
-				if err3 == nil && (st3 == http.StatusMultiStatus || st3 == http.StatusOK) {
-					if ms3, err := parseDAVMultiStatus(data3); err == nil {
-						for _, resp := range ms3.Responses {
-							if resp.IsAddressbook() {
-								addBook(resolveDAVHref(base3, resp.Href), resp.DisplayName())
-							}
+		// Optional probe for <C:directory-gateway/> on principalURL (and baseURL) to discover Enterprise GAL / Directory
+		gwProbeTargets := []string{}
+		if principalURL != "" {
+			gwProbeTargets = append(gwProbeTargets, principalURL)
+		}
+		if baseURL != "" && normalizeDAVKey(baseURL) != normalizeDAVKey(principalURL) {
+			gwProbeTargets = append(gwProbeTargets, baseURL)
+		}
+		for _, target := range gwProbeTargets {
+			stGW, dataGW, baseGW, errGW := doDAV("PROPFIND", target, "0", propfindDirectoryGateway)
+			if errGW == nil && (stGW == http.StatusMultiStatus || stGW == http.StatusOK) {
+				if msGW, err := parseDAVMultiStatus(dataGW); err == nil {
+					for _, resp := range msGW.Responses {
+						for _, h := range resp.DefaultAddressbookHrefs() {
+							addBook(resolveDAVHref(baseGW, h), resp.DisplayName(), false, 0)
+						}
+						for _, h := range resp.DirectoryGatewayHrefs() {
+							gw := resolveDAVHref(baseGW, h)
+							addGateway(gw)
+							addContainer(gw, "企业通讯录", 0)
 						}
 					}
 				}
+			} else if errGW == nil && stGW >= 400 {
+				discoveryNotes = append(discoveryNotes, fmt.Sprintf("gw(%s)->HTTP %d", target, stGW))
 			}
+		}
+
+		// Recursively walk addressbook-home-set, directory-gateway, and nested sub-collections (departments/groups)
+		const maxContainers = 200
+		for idx := 0; idx < len(containers) && idx < maxContainers; idx++ {
+			item := containers[idx]
+			st3, data3, base3, err3 := doDAV("PROPFIND", item.URL, "1", propfindBooks)
+			if err3 != nil || (st3 != http.StatusMultiStatus && st3 != http.StatusOK) {
+				discoveryNotes = append(discoveryNotes, fmt.Sprintf("dir(%s)->HTTP %d", item.URL, st3))
+				// If a directory-gateway doesn't allow PROPFIND Depth:1, still try querying it directly as a directory
+				if _, isGW := seenGateway[normalizeDAVKey(item.URL)]; isGW {
+					addBook(item.URL, item.ParentName, true, item.Depth)
+				}
+				continue
+			}
+			ms3, err := parseDAVMultiStatus(data3)
+			if err != nil {
+				continue
+			}
+			selfKey := normalizeDAVKey(base3)
+			var childrenSummary []string
+			for _, resp := range ms3.Responses {
+				childURL := resolveDAVHref(base3, resp.Href)
+				childKey := normalizeDAVKey(childURL)
+				childName := strings.TrimSpace(resp.DisplayName())
+				rtypes := resp.ResourceTypeNames()
+				if childKey == selfKey {
+					if resp.IsAddressbook() || resp.IsDirectory() {
+						fullName := joinGroupPath(item.ParentName, childName)
+						addBook(childURL, fullName, resp.IsDirectory(), item.Depth)
+					}
+					continue
+				}
+				childrenSummary = append(childrenSummary, fmt.Sprintf("%s[%s](%s)", childName, strings.Join(rtypes, ","), resp.Href))
+				fullName := joinGroupPath(item.ParentName, childName)
+				if resp.IsAddressbook() || resp.IsDirectory() {
+					addBook(childURL, fullName, resp.IsDirectory(), item.Depth+1)
+				} else if resp.IsCollection() || strings.HasSuffix(strings.TrimSpace(resp.Href), "/") {
+					// Nested directory/department container (e.g. 企业通讯录 -> 部门 -> 子部门)
+					addContainer(childURL, fullName, item.Depth+1)
+				}
+			}
+			if len(childrenSummary) > 0 {
+				discoveryNotes = append(discoveryNotes, fmt.Sprintf("children(%s)=%s", item.URL, strings.Join(childrenSummary, ", ")))
+			}
+		}
+
+		// If only <=1 book was discovered, capture a compact allprop diagnostic on principal/home
+		// so logs reveal whether the server advertises any enterprise directory properties.
+		if len(books) <= 1 {
+			probeTarget := principalURL
+			if probeTarget == "" && len(containers) > 0 {
+				probeTarget = containers[0].URL
+			}
+			if probeTarget != "" {
+				stAll, dataAll, _, errAll := doDAV("PROPFIND", probeTarget, "0", propfindCardsAllprop)
+				if errAll == nil && (stAll == http.StatusMultiStatus || stAll == http.StatusOK) {
+					discoveryNotes = append(discoveryNotes, fmt.Sprintf("allprop(%s)=%s", probeTarget, compactDiagSnippet(dataAll)))
+				}
+			}
+		}
+		if len(discoveryNotes) > 0 || len(gatewayURLs) > 0 {
+			applog.Info("contacts", fmt.Sprintf("CardDAV 发现树 (%s)", acc.Email),
+				fmt.Sprintf("principal=%s gateways=%d books=%d | %s", principalURL, len(gatewayURLs), len(books), strings.Join(discoveryNotes, " ; ")))
 		}
 
 		if len(books) == 0 {
@@ -754,11 +892,11 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
 
 		var records []remoteContactRecord
 		var bookSummary []string
-		extractCardHrefs := func(msList *davMultiStatus, listBase, bookGroup string) ([]string, int) {
+		extractCardHrefs := func(msList *davMultiStatus, listBase, bookGroup string, curDepth int) ([]string, int) {
 			var hrefs []string
 			seenHref := make(map[string]struct{})
 			inlineCount := 0
-			bookParsed, _ := url.Parse(strings.TrimRight(listBase, "/"))
+			selfKey := normalizeDAVKey(listBase)
 			for _, resp := range msList.Responses {
 				if vcard := resp.AddressData(); vcard != "" {
 					parsed := ParseVCard(vcard, bookGroup)
@@ -766,15 +904,20 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
 					inlineCount += len(parsed)
 					continue
 				}
-				if resp.IsAddressbook() || resp.IsCollection() {
-					continue
-				}
 				href := strings.TrimSpace(resp.Href)
-				if href == "" || strings.HasSuffix(href, "/") {
+				if href == "" {
 					continue
 				}
 				resolved := resolveDAVHref(listBase, href)
-				if bookParsed != nil && strings.TrimRight(resolved, "/") == strings.TrimRight(bookParsed.String(), "/") {
+				if normalizeDAVKey(resolved) == selfKey {
+					continue
+				}
+				if resp.IsAddressbook() || resp.IsDirectory() || resp.IsCollection() || strings.HasSuffix(href, "/") {
+					// Nested sub-directory inside an addressbook! Queue it so we scan sub-folders too.
+					if curDepth < 5 && len(books) < maxContainers {
+						subName := joinGroupPath(bookGroup, resp.DisplayName())
+						addBook(resolved, subName, resp.IsDirectory(), curDepth+1)
+					}
 					continue
 				}
 				if _, dup := seenHref[href]; dup {
@@ -786,23 +929,35 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
 			return hrefs, inlineCount
 		}
 
-		for _, book := range books {
+		for bIdx := 0; bIdx < len(books) && bIdx < maxContainers; bIdx++ {
+			book := books[bIdx]
 			bookGroup := strings.TrimSpace(book.Name)
 			if bookGroup == "" {
 				bookGroup = "CardDAV 通讯录"
 			}
 			bookCount := 0
 
-			// Strategy 1: Standard RFC 6352 REPORT addressbook-query (with <C:filter/>)
-			stR, dataR, _, errR := doDAV("REPORT", book.URL, "1", reportQuery)
-			if errR == nil && (stR == http.StatusMultiStatus || stR == http.StatusOK) {
-				if msR, err := parseDAVMultiStatus(dataR); err == nil {
-					for _, resp := range msR.Responses {
-						if vcard := resp.AddressData(); vcard != "" {
-							parsed := ParseVCard(vcard, bookGroup)
-							records = append(records, parsed...)
-							bookCount += len(parsed)
+			// Strategy 1: Standard RFC 6352 REPORT addressbook-query (empty filter, plus EMAIL prop-filter for directory gateways)
+			stR := 0
+			queryBodies := []string{reportQuery}
+			if book.IsDirectory {
+				queryBodies = append(queryBodies, reportQueryWithEmailFilter)
+			}
+			for _, qBody := range queryBodies {
+				st, dataR, _, errR := doDAV("REPORT", book.URL, "1", qBody)
+				stR = st
+				if errR == nil && (st == http.StatusMultiStatus || st == http.StatusOK) {
+					if msR, err := parseDAVMultiStatus(dataR); err == nil {
+						for _, resp := range msR.Responses {
+							if vcard := resp.AddressData(); vcard != "" {
+								parsed := ParseVCard(vcard, bookGroup)
+								records = append(records, parsed...)
+								bookCount += len(parsed)
+							}
 						}
+					}
+					if bookCount > 0 {
+						break
 					}
 				}
 			}
@@ -822,7 +977,7 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
 					if errP == nil && (st == http.StatusMultiStatus || st == http.StatusOK) {
 						listBase = baseP
 						if msP, err := parseDAVMultiStatus(dataP); err == nil {
-							hrefs, inline := extractCardHrefs(msP, listBase, bookGroup)
+							hrefs, inline := extractCardHrefs(msP, listBase, bookGroup, book.Depth)
 							bookCount += inline
 							cardHrefs = hrefs
 							if len(cardHrefs) > 0 || bookCount > 0 {
@@ -841,7 +996,7 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
 					if errS == nil && (st == http.StatusMultiStatus || st == http.StatusOK) {
 						listBase = baseS
 						if msS, err := parseDAVMultiStatus(dataS); err == nil {
-							hrefs, inline := extractCardHrefs(msS, listBase, bookGroup)
+							hrefs, inline := extractCardHrefs(msS, listBase, bookGroup, book.Depth)
 							bookCount += inline
 							cardHrefs = hrefs
 						}
@@ -953,11 +1108,13 @@ type davPropStat struct {
 }
 
 type davProp struct {
-	DisplayName          string      `xml:"displayname"`
-	CurrentUserPrincipal *davHrefBox `xml:"current-user-principal"`
-	AddressbookHomeSet   *davHrefBox `xml:"addressbook-home-set"`
-	ResourceType         *davResType `xml:"resourcetype"`
-	AddressData          string      `xml:"address-data"`
+	DisplayName           string      `xml:"displayname"`
+	CurrentUserPrincipal  *davHrefBox `xml:"current-user-principal"`
+	AddressbookHomeSet    *davHrefBox `xml:"addressbook-home-set"`
+	DirectoryGateway      *davHrefBox `xml:"directory-gateway"`
+	DefaultAddressbookURL *davHrefBox `xml:"default-addressbook-URL"`
+	ResourceType          *davResType `xml:"resourcetype"`
+	AddressData           string      `xml:"address-data"`
 }
 
 type davHrefBox struct {
@@ -967,6 +1124,10 @@ type davHrefBox struct {
 type davResType struct {
 	Collection  *struct{} `xml:"collection"`
 	Addressbook *struct{} `xml:"addressbook"`
+	Directory   *struct{} `xml:"directory"`
+	Extra       []struct {
+		XMLName xml.Name
+	} `xml:",any"`
 }
 
 func (r davResponse) okProps() []davProp {
@@ -995,6 +1156,48 @@ func (r davResponse) IsAddressbook() bool {
 		}
 	}
 	return false
+}
+
+func (r davResponse) IsDirectory() bool {
+	for _, p := range r.okProps() {
+		if p.ResourceType != nil && p.ResourceType.Directory != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (r davResponse) ResourceTypeNames() []string {
+	var names []string
+	seen := make(map[string]struct{})
+	add := func(s string) {
+		if s == "" {
+			return
+		}
+		if _, ok := seen[s]; ok {
+			return
+		}
+		seen[s] = struct{}{}
+		names = append(names, s)
+	}
+	for _, p := range r.okProps() {
+		if p.ResourceType == nil {
+			continue
+		}
+		if p.ResourceType.Collection != nil {
+			add("collection")
+		}
+		if p.ResourceType.Addressbook != nil {
+			add("addressbook")
+		}
+		if p.ResourceType.Directory != nil {
+			add("directory")
+		}
+		for _, ex := range p.ResourceType.Extra {
+			add(ex.XMLName.Local)
+		}
+	}
+	return names
 }
 
 func (r davResponse) DisplayName() string {
@@ -1031,6 +1234,46 @@ func (r davResponse) AddressbookHomeHrefs() []string {
 		}
 	}
 	return out
+}
+
+func (r davResponse) DirectoryGatewayHrefs() []string {
+	var out []string
+	for _, p := range r.okProps() {
+		if p.DirectoryGateway != nil {
+			for _, h := range p.DirectoryGateway.Hrefs {
+				if strings.TrimSpace(h) != "" {
+					out = append(out, strings.TrimSpace(h))
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (r davResponse) DefaultAddressbookHrefs() []string {
+	var out []string
+	for _, p := range r.okProps() {
+		if p.DefaultAddressbookURL != nil {
+			for _, h := range p.DefaultAddressbookURL.Hrefs {
+				if strings.TrimSpace(h) != "" {
+					out = append(out, strings.TrimSpace(h))
+				}
+			}
+		}
+	}
+	return out
+}
+
+func joinGroupPath(parent, child string) string {
+	p := strings.TrimSpace(parent)
+	c := strings.TrimSpace(child)
+	if p == "" {
+		return c
+	}
+	if c == "" || strings.EqualFold(p, c) {
+		return p
+	}
+	return p + " / " + c
 }
 
 func (r davResponse) AddressData() string {
@@ -1354,8 +1597,8 @@ func trimErrSnippet(b []byte) string {
 
 func compactDiagSnippet(b []byte) string {
 	s := strings.Join(strings.Fields(string(b)), " ")
-	if len(s) > 120 {
-		return s[:120] + "…"
+	if len(s) > 360 {
+		return s[:360] + "…"
 	}
 	return s
 }
