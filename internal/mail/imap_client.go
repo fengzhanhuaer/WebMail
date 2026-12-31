@@ -77,7 +77,54 @@ func (s *ClientService) ConnectIMAP(ctx context.Context, acc *db.Account) (*imap
 	return s.connectIMAPWithDebug(ctx, acc, nil)
 }
 
+// isTransientOutlookIMAPAuthErr detects Microsoft Exchange Online / Outlook.com backend proxy
+// routing glitches ("NO User is authenticated but not connected.") where opening a fresh
+// TCP/TLS connection usually lands on a healthy backend IMAP node.
+func isTransientOutlookIMAPAuthErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "user is authenticated but not connected") ||
+		strings.Contains(lower, "backendauthenticate") ||
+		strings.Contains(lower, "temporarily unavailable") ||
+		strings.Contains(lower, "server unavailable")
+}
+
 func (s *ClientService) connectIMAPWithDebug(ctx context.Context, acc *db.Account, debugWriter io.Writer) (*imapclient.Client, error) {
+	maxAttempts := 1
+	if acc.AuthMethod == "oauth2" {
+		maxAttempts = 3
+	}
+	retryBackoffs := []time.Duration{1200 * time.Millisecond, 2500 * time.Millisecond}
+
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		// On the final retry for Outlook, force-refresh the single-resource mail token in case
+		// the cached access token had stale/mismatched backend state.
+		forceRefresh := attempt == maxAttempts && attempt > 1 && acc.Provider == "outlook"
+		c, err := s.connectIMAPOnce(ctx, acc, debugWriter, forceRefresh)
+		if err == nil {
+			return c, nil
+		}
+		lastErr = err
+		if attempt >= maxAttempts || ctx.Err() != nil || !isTransientOutlookIMAPAuthErr(err) {
+			return nil, err
+		}
+		wait := retryBackoffs[min(attempt-1, len(retryBackoffs)-1)]
+		applog.Warn("imap",
+			fmt.Sprintf("IMAP 后端节点临时断开 (%s)，%s 后更换连接重试 (%d/%d)", acc.Email, wait, attempt+1, maxAttempts),
+			err.Error())
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+func (s *ClientService) connectIMAPOnce(ctx context.Context, acc *db.Account, debugWriter io.Writer, forceRefreshToken bool) (*imapclient.Client, error) {
 	addr := fmt.Sprintf("%s:%d", acc.IMAPHost, acc.IMAPPort)
 	tlsCfg := &tls.Config{ServerName: acc.IMAPHost, MinVersion: tls.VersionTLS12}
 	netDialer := &net.Dialer{
@@ -145,7 +192,16 @@ func (s *ClientService) connectIMAPWithDebug(ctx context.Context, acc *db.Accoun
 
 	// Authenticate
 	if acc.AuthMethod == "oauth2" {
-		token, err := s.OAuth.EnsureAccessToken(ctx, acc)
+		var token string
+		if forceRefreshToken {
+			token, err = s.OAuth.ForceRefreshAccessToken(ctx, acc)
+			if err != nil {
+				// Fall back to existing token if forced refresh fails transiently
+				token, err = s.OAuth.EnsureAccessToken(ctx, acc)
+			}
+		} else {
+			token, err = s.OAuth.EnsureAccessToken(ctx, acc)
+		}
 		if err != nil {
 			_ = c.Close()
 			return nil, err

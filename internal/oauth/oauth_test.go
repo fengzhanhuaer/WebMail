@@ -140,3 +140,115 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
+
+func TestOutlookEnsureAccessTokenRefreshesWithSingleResourceScope(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(dir)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	vault := crypto.NewVault("test-master-secret")
+	cfg := &config.Config{
+		DataDir:               dir,
+		MicrosoftClientID:     "test-ms-client-id",
+		MicrosoftClientSecret: "test-ms-secret",
+		MicrosoftTenantID:     "common",
+	}
+	mgr := NewManager(cfg, store, vault)
+
+	oldAccEnc, _ := vault.Encrypt("old-access-token")
+	oldRefEnc, _ := vault.Encrypt("old-refresh-token")
+	acc := &db.Account{
+		ID:              "acc-outlook-refresh",
+		Provider:        "outlook",
+		DisplayName:     "Jensen",
+		Email:           "jensen@outlook.com",
+		Username:        "jensen@outlook.com",
+		AuthMethod:      "oauth2",
+		IMAPHost:        "outlook.office365.com",
+		IMAPPort:        993,
+		IMAPSecurity:    "tls",
+		SMTPHost:        "smtp.office365.com",
+		SMTPPort:        587,
+		SMTPSecurity:    "starttls",
+		AccessTokenEnc:  oldAccEnc,
+		RefreshTokenEnc: oldRefEnc,
+		SyncEnabled:     true,
+	}
+	if err := store.CreateAccount(acc); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	var calls atomic.Int32
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("expected no Basic Authorization header, got %q", r.Header.Get("Authorization"))
+		}
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse form: %v", err)
+		}
+		if r.Form.Get("grant_type") != "refresh_token" {
+			t.Errorf("expected grant_type=refresh_token, got %q", r.Form.Get("grant_type"))
+		}
+		if r.Form.Get("client_id") != "test-ms-client-id" {
+			t.Errorf("expected client_id in form body, got %q", r.Form.Get("client_id"))
+		}
+		scope := r.Form.Get("scope")
+		if !strings.Contains(scope, "https://outlook.office.com/IMAP.AccessAsUser.All") ||
+			!strings.Contains(scope, "https://outlook.office.com/SMTP.Send") {
+			t.Errorf("expected outlook mail scope on refresh, got %q", scope)
+		}
+		if strings.Contains(scope, "graph.microsoft.com") {
+			t.Errorf("must NOT include graph.microsoft.com in outlook mail refresh scope, got %q", scope)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token_type":    "Bearer",
+			"access_token":  "fresh-outlook-access-token",
+			"refresh_token": "rotated-refresh-token",
+			"expires_in":    3600,
+		})
+	}))
+	defer tokenSrv.Close()
+
+	client := tokenSrv.Client()
+	origTransport := client.Transport
+	client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Host, "login.microsoftonline.com") {
+			u, _ := url.Parse(tokenSrv.URL)
+			req2 := req.Clone(req.Context())
+			req2.URL.Scheme = u.Scheme
+			req2.URL.Host = u.Host
+			return origTransport.RoundTrip(req2)
+		}
+		return origTransport.RoundTrip(req)
+	})
+	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, client)
+
+	// Expired/nil TokenExpiry triggers single-resource refresh
+	tok, err := mgr.EnsureAccessToken(ctx, acc)
+	if err != nil {
+		t.Fatalf("EnsureAccessToken failed: %v", err)
+	}
+	if tok != "fresh-outlook-access-token" {
+		t.Fatalf("expected fresh-outlook-access-token, got %q", tok)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 refresh call, got %d", calls.Load())
+	}
+
+	// Cached token should be reused without calling Microsoft again
+	tok2, err := mgr.EnsureAccessToken(ctx, acc)
+	if err != nil || tok2 != "fresh-outlook-access-token" || calls.Load() != 1 {
+		t.Fatalf("expected cached token reuse, got tok=%q err=%v calls=%d", tok2, err, calls.Load())
+	}
+
+	// ForceRefreshAccessToken bypasses cache and hits Microsoft again with rotated refresh token
+	tok3, err := mgr.ForceRefreshAccessToken(ctx, acc)
+	if err != nil || tok3 != "fresh-outlook-access-token" || calls.Load() != 2 {
+		t.Fatalf("expected forced refresh, got tok=%q err=%v calls=%d", tok3, err, calls.Load())
+	}
+}

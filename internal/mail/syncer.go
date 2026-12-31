@@ -124,13 +124,15 @@ func (sy *Syncer) currentInterval() time.Duration {
 }
 
 // SyncAllAsync triggers non-blocking sync for every enabled account (skipping accounts
-// currently in automatic rate-limit cooldown).
+// currently in automatic rate-limit cooldown). Multiple accounts on the same provider
+// (e.g. two Outlook mailboxes) are staggered slightly to avoid provider proxy bursts.
 func (sy *Syncer) SyncAllAsync() {
 	accounts, err := sy.Client.Store.ListAccounts()
 	if err != nil {
 		return
 	}
 	now := time.Now()
+	providerIdx := make(map[string]int)
 	for _, acc := range accounts {
 		if !acc.SyncEnabled {
 			continue
@@ -141,7 +143,21 @@ func (sy *Syncer) SyncAllAsync() {
 		if now.Before(until) {
 			continue
 		}
-		sy.TriggerAccountSync(acc.ID)
+		idx := providerIdx[acc.Provider]
+		providerIdx[acc.Provider] = idx + 1
+		if idx == 0 {
+			sy.TriggerAccountSync(acc.ID)
+			continue
+		}
+		accountID := acc.ID
+		delay := time.Duration(idx) * 1500 * time.Millisecond
+		go func() {
+			select {
+			case <-time.After(delay):
+				sy.TriggerAccountSync(accountID)
+			case <-sy.stopCh:
+			}
+		}()
 	}
 }
 

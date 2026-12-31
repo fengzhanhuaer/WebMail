@@ -330,6 +330,16 @@ func (m *Manager) HandleCallback(ctx context.Context, providerID, state, code st
 
 // EnsureAccessToken returns a valid decrypted OAuth2 access token, refreshing and persisting it if needed.
 func (m *Manager) EnsureAccessToken(ctx context.Context, acc *db.Account) (string, error) {
+	return m.ensureAccessToken(ctx, acc, false)
+}
+
+// ForceRefreshAccessToken bypasses the local expiry check and refreshes the OAuth2 access token
+// immediately (used as a recovery path when an IMAP server rejects an otherwise-unexpired token).
+func (m *Manager) ForceRefreshAccessToken(ctx context.Context, acc *db.Account) (string, error) {
+	return m.ensureAccessToken(ctx, acc, true)
+}
+
+func (m *Manager) ensureAccessToken(ctx context.Context, acc *db.Account, forceRefresh bool) (string, error) {
 	accessToken, err := m.vault.Decrypt(acc.AccessTokenEnc)
 	if err != nil {
 		return "", fmt.Errorf("decrypt access token: %w", err)
@@ -340,7 +350,7 @@ func (m *Manager) EnsureAccessToken(ctx context.Context, acc *db.Account) (strin
 	}
 
 	// Valid if not expiring within 3 minutes
-	if accessToken != "" && acc.TokenExpiry != nil && time.Until(*acc.TokenExpiry) > 3*time.Minute {
+	if !forceRefresh && accessToken != "" && acc.TokenExpiry != nil && time.Until(*acc.TokenExpiry) > 3*time.Minute {
 		return accessToken, nil
 	}
 	if refreshToken == "" {
@@ -355,12 +365,19 @@ func (m *Manager) EnsureAccessToken(ctx context.Context, acc *db.Account) (strin
 		return "", err
 	}
 
-	src := oc.TokenSource(ctx, &oauth2.Token{
-		AccessToken:  accessToken,
-		RefreshToken: refreshToken,
-		Expiry:       time.Now().Add(-time.Minute),
-	})
-	newTok, err := src.Token()
+	var newTok *oauth2.Token
+	if acc.Provider == "outlook" {
+		// Microsoft Entra ID v2.0 requires an explicit single-resource scope when refreshing
+		// a multi-resource refresh token (outlook.office.com + graph.microsoft.com/Contacts.Read).
+		newTok, err = m.refreshOutlookMailToken(ctx, oc, refreshToken)
+	} else {
+		src := oc.TokenSource(ctx, &oauth2.Token{
+			AccessToken:  accessToken,
+			RefreshToken: refreshToken,
+			Expiry:       time.Now().Add(-time.Minute),
+		})
+		newTok, err = src.Token()
+	}
 	if err != nil {
 		return "", fmt.Errorf("刷新 OAuth Token 失败: %w", err)
 	}
@@ -389,6 +406,66 @@ func (m *Manager) EnsureAccessToken(ctx context.Context, acc *db.Account) (strin
 	acc.TokenExpiry = &expiry
 
 	return newTok.AccessToken, nil
+}
+
+func (m *Manager) refreshOutlookMailToken(ctx context.Context, oc *oauth2.Config, refreshToken string) (*oauth2.Token, error) {
+	form := url.Values{}
+	form.Set("client_id", oc.ClientID)
+	if oc.ClientSecret != "" {
+		form.Set("client_secret", oc.ClientSecret)
+	}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", refreshToken)
+	form.Set("scope", strings.Join(oc.Scopes, " "))
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, oc.Endpoint.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	client, _ := ctx.Value(oauth2.HTTPClient).(*http.Client)
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	var tokResp struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		TokenType    string `json:"token_type"`
+		ExpiresIn    int64  `json:"expires_in"`
+		Error        string `json:"error"`
+		ErrorDesc    string `json:"error_description"`
+	}
+	_ = json.Unmarshal(bodyBytes, &tokResp)
+
+	if resp.StatusCode != http.StatusOK || tokResp.AccessToken == "" {
+		msg := tokResp.ErrorDesc
+		if msg == "" {
+			msg = tokResp.Error
+		}
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		return nil, errors.New(msg)
+	}
+
+	expiry := time.Now().Add(50 * time.Minute)
+	if tokResp.ExpiresIn > 0 {
+		expiry = time.Now().Add(time.Duration(tokResp.ExpiresIn) * time.Second)
+	}
+	return &oauth2.Token{
+		AccessToken:  tokResp.AccessToken,
+		RefreshToken: tokResp.RefreshToken,
+		TokenType:    tokResp.TokenType,
+		Expiry:       expiry,
+	}, nil
 }
 
 // EnsureGraphAccessToken exchanges an Outlook account's stored refresh token for a
