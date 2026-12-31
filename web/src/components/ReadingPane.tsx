@@ -101,6 +101,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   const [moveOpen, setMoveOpen] = useState(false);
   const [toExpanded, setToExpanded] = useState(false);
   const [ccExpanded, setCcExpanded] = useState(false);
+  const [mobileHeaderExpanded, setMobileHeaderExpanded] = useState(false);
   const [savingEmailKey, setSavingEmailKey] = useState<string>('');
   const [savingBatch, setSavingBatch] = useState(false);
   const [copiedEmailKey, setCopiedEmailKey] = useState<string>('');
@@ -134,6 +135,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     setRemoteMenuOpen(false);
     setToExpanded(false);
     setCcExpanded(false);
+    setMobileHeaderExpanded(false);
     setSavingEmailKey('');
     setSavingBatch(false);
     setCopiedEmailKey('');
@@ -575,7 +577,9 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                     disabled={savingBatch}
                     onClick={handleSaveAllUnsaved}
                     title={`将本邮件中尚未收藏的 ${unsavedRecipients.length} 位收件人/抄送人一键加入通讯录`}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium border cursor-pointer hover:border-blue-500 transition-colors disabled:opacity-60"
+                    className={`${
+                      mobileHeaderExpanded ? 'inline-flex' : 'hidden sm:inline-flex'
+                    } items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium border cursor-pointer hover:border-blue-500 transition-colors disabled:opacity-60`}
                     style={{
                       borderColor: 'var(--border-subtle)',
                       color: 'var(--accent)',
@@ -592,33 +596,67 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
               </div>
             </div>
 
-            {/* To & Cc Recipient Chips with per-recipient contact bookmarking */}
-            {message.to?.length > 0 && (
-              <RecipientRow
-                label="收件人"
-                addresses={message.to}
-                expanded={toExpanded}
-                onToggleExpand={() => setToExpanded((v) => !v)}
-                contactEmailSet={contactEmailSet}
-                savingEmailKey={savingEmailKey}
-                copiedEmailKey={copiedEmailKey}
-                onSaveContact={handleSaveSingleContact}
-                onCopyEmail={handleCopyEmail}
-              />
+            {/* Mobile 1-line compact recipient summary (expands full To/Cc chips on tap) */}
+            {(message.to?.length > 0 || message.cc?.length > 0) && (
+              <div className="sm:hidden">
+                <button
+                  type="button"
+                  onClick={() => setMobileHeaderExpanded((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 text-left py-0.5 text-[11.5px] cursor-pointer"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  <span className="truncate">
+                    {(() => {
+                      const allRecips = [...(message.to || []), ...(message.cc || [])];
+                      const firstNames = allRecips
+                        .slice(0, 2)
+                        .map((a) => (a.name && a.name.trim() ? a.name.trim() : a.email))
+                        .join('、');
+                      return allRecips.length > 2
+                        ? `收件人：${firstNames} 等 ${allRecips.length} 人`
+                        : `收件人：${firstNames}`;
+                    })()}
+                  </span>
+                  <span
+                    className="inline-flex items-center gap-0.5 shrink-0 font-medium"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    <span>{mobileHeaderExpanded ? '收起' : '详情'}</span>
+                    {mobileHeaderExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                  </span>
+                </button>
+              </div>
             )}
-            {message.cc?.length > 0 && (
-              <RecipientRow
-                label="抄送"
-                addresses={message.cc}
-                expanded={ccExpanded}
-                onToggleExpand={() => setCcExpanded((v) => !v)}
-                contactEmailSet={contactEmailSet}
-                savingEmailKey={savingEmailKey}
-                copiedEmailKey={copiedEmailKey}
-                onSaveContact={handleSaveSingleContact}
-                onCopyEmail={handleCopyEmail}
-              />
-            )}
+
+            {/* To & Cc Recipient Chips (always visible on sm+, toggled via 详情 on mobile) */}
+            <div className={`${mobileHeaderExpanded ? 'block' : 'hidden'} sm:block space-y-1.5`}>
+              {message.to?.length > 0 && (
+                <RecipientRow
+                  label="收件人"
+                  addresses={message.to}
+                  expanded={toExpanded}
+                  onToggleExpand={() => setToExpanded((v) => !v)}
+                  contactEmailSet={contactEmailSet}
+                  savingEmailKey={savingEmailKey}
+                  copiedEmailKey={copiedEmailKey}
+                  onSaveContact={handleSaveSingleContact}
+                  onCopyEmail={handleCopyEmail}
+                />
+              )}
+              {message.cc?.length > 0 && (
+                <RecipientRow
+                  label="抄送"
+                  addresses={message.cc}
+                  expanded={ccExpanded}
+                  onToggleExpand={() => setCcExpanded((v) => !v)}
+                  contactEmailSet={contactEmailSet}
+                  savingEmailKey={savingEmailKey}
+                  copiedEmailKey={copiedEmailKey}
+                  onSaveContact={handleSaveSingleContact}
+                  onCopyEmail={handleCopyEmail}
+                />
+              )}
+            </div>
           </div>
         </div>
 

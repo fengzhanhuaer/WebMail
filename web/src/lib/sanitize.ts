@@ -531,7 +531,16 @@ export function buildEmailIframeSrcDoc(
   }
   @media (max-width: 640px) {
     body {
-      padding: 14px 14px 28px 14px;
+      padding: 12px 14px 28px 14px;
+    }
+    body > table {
+      width: 100% !important;
+      max-width: 100% !important;
+      table-layout: fixed;
+    }
+    td, th, p, div, span, a {
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
   }
   a { color: ${link}; }
