@@ -2,9 +2,13 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   BookUser,
+  Check,
   CheckCircle2,
+  Copy,
   Database,
   ExternalLink,
+  Eye,
+  EyeOff,
   HardDrive,
   Image as ImageIcon,
   KeyRound,
@@ -60,6 +64,10 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
 
   // Auth update state
   const [newPassword, setNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [revealedPassword, setRevealedPassword] = useState<string | null>(null);
+  const [loadingPassword, setLoadingPassword] = useState(false);
+  const [copiedPassword, setCopiedPassword] = useState(false);
 
   // Action states
   const [saving, setSaving] = useState(false);
@@ -92,6 +100,9 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
     setTab('status');
     setFeedback(null);
     setNewPassword('');
+    setShowNewPassword(false);
+    setRevealedPassword(null);
+    setCopiedPassword(false);
     setDisplayName(account.displayName);
     setColor(account.color || '#0A84FF');
     setSyncEnabled(account.syncEnabled);
@@ -169,6 +180,68 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
     }
   };
 
+  const copyStringToClipboard = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // fallback below
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleToggleRevealPassword = async () => {
+    if (revealedPassword !== null) {
+      setRevealedPassword(null);
+      return;
+    }
+    setLoadingPassword(true);
+    setFeedback(null);
+    try {
+      const res = await api.getAccountPassword(account.id);
+      setRevealedPassword(res.password);
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err.message || '读取已保存密码失败' });
+    } finally {
+      setLoadingPassword(false);
+    }
+  };
+
+  const handleCopySavedPassword = async () => {
+    setLoadingPassword(true);
+    setFeedback(null);
+    try {
+      const pwd = revealedPassword !== null ? revealedPassword : (await api.getAccountPassword(account.id)).password;
+      const ok = await copyStringToClipboard(pwd);
+      if (ok) {
+        setCopiedPassword(true);
+        setFeedback({ type: 'ok', text: '已将邮箱密码 / 授权码复制到剪贴板' });
+        window.setTimeout(() => setCopiedPassword(false), 2000);
+      } else {
+        setRevealedPassword(pwd);
+        setFeedback({ type: 'err', text: '浏览器限制自动复制，已为您显示密码，请手动选中复制' });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err.message || '获取密码失败' });
+    } finally {
+      setLoadingPassword(false);
+    }
+  };
+
   const handleUpdatePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newPassword.trim()) {
@@ -183,6 +256,7 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
         password: newPassword,
       });
       setNewPassword('');
+      setRevealedPassword(null);
       await loadStats(account.id);
       onSyncAccount(account.id);
       setFeedback({ type: 'ok', text: '密码 / 授权码已更新并触发同步验证！' });
@@ -876,20 +950,83 @@ export const AccountManageModal: React.FC<AccountManageModalProps> = ({
                 <div className="flex items-center gap-2 text-sm font-semibold">
                   <KeyRound size={15} style={{ color: 'var(--accent)' }} />
                   <span>
-                    {account.provider === 'gmail' ? '更新 Google 应用专用密码' : '更新密码 / 客户端授权码'}
+                    {account.provider === 'gmail' ? 'Google 应用专用密码' : '邮箱密码 / 客户端授权码'}
                   </span>
                 </div>
+
+                {stats?.hasPassword && (
+                  <div
+                    className="p-2.5 rounded-lg border space-y-2"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        当前已保存的密码 / 授权码
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={loadingPassword}
+                          onClick={handleToggleRevealPassword}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50"
+                          style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}
+                        >
+                          {loadingPassword ? (
+                            <Loader2 size={12} className="animate-spin" />
+                          ) : revealedPassword !== null ? (
+                            <EyeOff size={12} />
+                          ) : (
+                            <Eye size={12} />
+                          )}
+                          <span>{revealedPassword !== null ? '隐藏' : '查看'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loadingPassword}
+                          onClick={handleCopySavedPassword}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50"
+                          style={{
+                            background: copiedPassword ? 'rgba(16, 185, 129, 0.14)' : 'var(--accent-soft)',
+                            color: copiedPassword ? '#10b981' : 'var(--accent)',
+                          }}
+                        >
+                          {copiedPassword ? <Check size={12} /> : <Copy size={12} />}
+                          <span>{copiedPassword ? '已复制' : '复制密码'}</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div
+                      className="px-2.5 py-1.5 rounded-md font-mono text-xs break-all select-all"
+                      style={{ background: 'var(--bg-app)', color: 'var(--text-primary)' }}
+                    >
+                      {revealedPassword !== null ? revealedPassword : '••••••••••••••••'}
+                    </div>
+                  </div>
+                )}
+
                 <p style={{ color: 'var(--text-secondary)' }}>
                   如果邮箱修改了密码或重新生成了 16 位 IMAP/SMTP 授权码，可在此处直接更新（使用 AES-256-GCM 加密存储）。
                 </p>
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="输入新的密码或 16 位客户端授权码"
-                  className="w-full px-3 py-2 rounded-lg border"
-                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
-                />
+                <div className="relative">
+                  <input
+                    type={showNewPassword ? 'text' : 'password'}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="输入新的密码或 16 位客户端授权码"
+                    className="w-full pl-3 pr-9 py-2 rounded-lg border"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((v) => !v)}
+                    title={showNewPassword ? '隐藏输入' : '显示输入'}
+                    aria-label={showNewPassword ? '隐藏输入' : '显示输入'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {showNewPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"

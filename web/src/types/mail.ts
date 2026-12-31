@@ -76,6 +76,7 @@ export interface AccountStatsResponse {
   oauthSupported: boolean;
   oauthConfigured: boolean;
   hasRefreshToken: boolean;
+  hasPassword?: boolean;
   defaultCarddavUrl?: string;
   storage: {
     dbDir: string;

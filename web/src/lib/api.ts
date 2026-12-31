@@ -102,6 +102,8 @@ export const api = {
       timeoutMs: 40000,
     }),
   getAccountStats: (id: string) => request<AccountStatsResponse>(`/api/accounts/${id}/stats`),
+  getAccountPassword: (id: string) =>
+    request<{ password: string }>(`/api/accounts/${id}/password`, { method: 'POST' }),
   testExistingAccount: (id: string, payload?: any) =>
     request<{ ok: boolean; message: string }>(`/api/accounts/${id}/test`, {
       method: 'POST',

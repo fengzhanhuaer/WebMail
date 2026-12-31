@@ -52,6 +52,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/accounts/reorder", s.requireAuth(s.handleReorderAccounts))
 	mux.HandleFunc("POST /api/accounts", s.requireAuth(s.handleCreateAccount))
 	mux.HandleFunc("GET /api/accounts/{id}/stats", s.requireAuth(s.handleGetAccountStats))
+	mux.HandleFunc("POST /api/accounts/{id}/password", s.requireAuth(s.handleGetAccountPassword))
 	mux.HandleFunc("POST /api/accounts/{id}/test", s.requireAuth(s.handleTestExistingAccount))
 	mux.HandleFunc("PUT /api/accounts/{id}", s.requireAuth(s.handleUpdateAccount))
 	mux.HandleFunc("DELETE /api/accounts/{id}", s.requireAuth(s.handleDeleteAccount))

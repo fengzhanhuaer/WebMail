@@ -572,3 +572,52 @@ func TestSystemStatsAggregatesAcrossAccounts(t *testing.T) {
 		t.Fatalf("expected positive storage bytes, got %+v", stats)
 	}
 }
+
+func TestAccountPasswordRevealRequiresAuth(t *testing.T) {
+	srv := newTestServer(t)
+	h := srv.Handler()
+	cookies := loginTestCookies(t, h)
+
+	enc, err := srv.Vault.Encrypt("my-16digit-auth-code")
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	acc := &db.Account{
+		ID: uuid.NewString(), Provider: "qq", DisplayName: "QQ", Email: "12345@qq.com",
+		Color: "#12B7F5", AuthMethod: "password", IMAPHost: "imap.qq.com", IMAPPort: 993, IMAPSecurity: "tls",
+		SMTPHost: "smtp.qq.com", SMTPPort: 465, SMTPSecurity: "tls", Username: "12345@qq.com",
+		PasswordEnc: enc, SyncEnabled: true, CreatedAt: time.Now().UTC(),
+	}
+	if err := srv.Store.CreateAccount(acc); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	// Unauthenticated must be rejected with 401
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/accounts/"+acc.ID+"/password", nil)
+	unauthRec := httptest.NewRecorder()
+	h.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without session cookie, got %d", unauthRec.Code)
+	}
+
+	// Authenticated returns decrypted password with no-store header
+	req := httptest.NewRequest(http.MethodPost, "/api/accounts/"+acc.ID+"/password", nil)
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store, got %q", rec.Header().Get("Cache-Control"))
+	}
+	var payload struct {
+		Password string `json:"password"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &payload)
+	if payload.Password != "my-16digit-auth-code" {
+		t.Fatalf("unexpected decrypted password: %q", payload.Password)
+	}
+}

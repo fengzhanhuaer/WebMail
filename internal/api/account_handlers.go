@@ -381,10 +381,32 @@ func (s *Server) handleGetAccountStats(w http.ResponseWriter, r *http.Request) {
 		"oauthSupported":    oauthSupported,
 		"oauthConfigured":   oauthConfigured,
 		"hasRefreshToken":   acc.RefreshTokenEnc != "",
+		"hasPassword":       acc.PasswordEnc != "",
 		"defaultCarddavUrl": provider.DefaultCardDAVURL(acc.Provider, acc.IMAPHost, acc.Email),
 		"storage":           storage,
 		"summary":           summary,
 	})
+}
+
+func (s *Server) handleGetAccountPassword(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	acc, err := s.Store.GetAccount(id)
+	if err != nil || acc == nil {
+		writeError(w, http.StatusNotFound, "账号不存在")
+		return
+	}
+	if acc.PasswordEnc == "" {
+		writeError(w, http.StatusNotFound, "该账号未保存密码或授权码（可能使用 OAuth 2.0 授权）")
+		return
+	}
+	plain, err := s.Vault.Decrypt(acc.PasswordEnc)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "解密保存的密码失败")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	writeJSON(w, http.StatusOK, map[string]any{"password": plain})
 }
 
 func (s *Server) handleSystemStats(w http.ResponseWriter, r *http.Request) {
