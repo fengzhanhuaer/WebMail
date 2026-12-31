@@ -178,8 +178,9 @@ func (m *Manager) oauth2Config(providerID, baseURL string) (*oauth2.Config, erro
 				"profile",
 			},
 			Endpoint: oauth2.Endpoint{
-				AuthURL:  "https://accounts.google.com/o/oauth2/v2/auth",
-				TokenURL: "https://oauth2.googleapis.com/token",
+				AuthURL:   "https://accounts.google.com/o/oauth2/v2/auth",
+				TokenURL:  "https://oauth2.googleapis.com/token",
+				AuthStyle: oauth2.AuthStyleInParams,
 			},
 		}, nil
 	case "outlook":
@@ -200,8 +201,9 @@ func (m *Manager) oauth2Config(providerID, baseURL string) (*oauth2.Config, erro
 				"https://outlook.office.com/SMTP.Send",
 			},
 			Endpoint: oauth2.Endpoint{
-				AuthURL:  fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/authorize", tenant),
-				TokenURL: fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/token", tenant),
+				AuthURL:   fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/authorize", tenant),
+				TokenURL:  fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/token", tenant),
+				AuthStyle: oauth2.AuthStyleInParams,
 			},
 		}, nil
 	default:
@@ -295,7 +297,15 @@ func (m *Manager) HandleCallback(ctx context.Context, providerID, state, code st
 	}
 
 	applog.Info("oauth", fmt.Sprintf("正在向 %s 交换 OAuth Token…", providerID), "token_url="+oc.Endpoint.TokenURL+" redirect_uri="+oc.RedirectURL)
-	tok, err := oc.Exchange(ctx, code, oauth2.SetAuthURLParam("code_verifier", st.CodeVerifier))
+	exchangeOpts := []oauth2.AuthCodeOption{
+		oauth2.SetAuthURLParam("code_verifier", st.CodeVerifier),
+	}
+	if providerID == "outlook" {
+		// Microsoft Entra ID v2.0 requires a single-resource scope on /token when /authorize
+		// requested multi-resource consent (outlook.office.com + graph.microsoft.com).
+		exchangeOpts = append(exchangeOpts, oauth2.SetAuthURLParam("scope", strings.Join(oc.Scopes, " ")))
+	}
+	tok, err := oc.Exchange(ctx, code, exchangeOpts...)
 	if err != nil {
 		applog.Error("oauth", fmt.Sprintf("交换 %s OAuth Token 失败", providerID), err.Error())
 		return nil, fmt.Errorf("交换 OAuth Token 失败: %w", err)
