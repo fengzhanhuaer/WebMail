@@ -172,9 +172,40 @@ export default function App() {
       try {
         await api.createContact({ name, email });
         await refreshContacts();
-        showToast(`已将 ${name || email} 保存到通讯录`);
+        showToast(`已将 ${name || email} 收藏到通讯录`);
       } catch (err: any) {
         showToast(err.message || '保存联系人失败', 'err');
+      }
+    },
+    [refreshContacts, showToast]
+  );
+
+  const handleSaveBatchContacts = useCallback(
+    async (items: Array<{ name: string; email: string }>) => {
+      const unique = new Map<string, { name: string; email: string }>();
+      for (const item of items) {
+        const email = (item.email || '').trim();
+        if (!email) continue;
+        const key = email.toLowerCase();
+        if (!unique.has(key)) {
+          unique.set(key, { name: (item.name || '').trim(), email });
+        }
+      }
+      if (unique.size === 0) return;
+      let saved = 0;
+      for (const entry of unique.values()) {
+        try {
+          await api.createContact(entry);
+          saved++;
+        } catch {
+          // continue saving remaining recipients
+        }
+      }
+      await refreshContacts();
+      if (saved > 0) {
+        showToast(`已批量收藏 ${saved} 位联系人到通讯录`);
+      } else {
+        showToast('批量收藏联系人失败', 'err');
       }
     },
     [refreshContacts, showToast]
@@ -632,6 +663,7 @@ export default function App() {
         onAddRemoteImageWhitelist={handleAddRemoteImageWhitelist}
         onOpenRemoteImageSettings={() => openSettingsAt('remoteImages')}
         onSaveSenderContact={handleSaveSenderContact}
+        onSaveBatchContacts={handleSaveBatchContacts}
         onReply={handleReply}
         onForward={handleForward}
         onToggleSeen={handleToggleSeen}

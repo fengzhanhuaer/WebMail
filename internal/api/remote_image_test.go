@@ -401,3 +401,102 @@ func TestReorderAccountsPersistsOrder(t *testing.T) {
 		t.Fatalf("expected order [%s, %s, %s], got [%s, %s, %s]", a3.ID, a1.ID, a2.ID, accs[0].ID, accs[1].ID, accs[2].ID)
 	}
 }
+
+func TestInlineAttachmentSignedTokenAndBackgroundURLs(t *testing.T) {
+	// 1. Background attribute URL extraction
+	urls := mail.ExtractRemoteImageURLs(`<body background="https://paper.example.com/bg.jpg"><td background="https://cdn.example.com/tile.png">hi</td></body>`)
+	if len(urls) != 2 {
+		t.Fatalf("expected 2 remote background URLs, got %v", urls)
+	}
+
+	// 2. GET /api/messages/{id} signs inline attachment URLs so sandboxed srcdoc iframe can load them without cookies
+	srv := newTestServer(t)
+	h := srv.Handler()
+	cookies := loginTestCookies(t, h)
+
+	acc := seedTestAccount(t, srv, "qiye163", "user@ieslab.cn")
+	folder, err := srv.Store.UpsertFolder(&db.Folder{
+		ID: uuid.NewString(), AccountID: acc.ID, RemoteName: "INBOX", DisplayName: "收件箱", Role: "inbox", SortOrder: 10,
+	})
+	if err != nil {
+		t.Fatalf("upsert folder: %v", err)
+	}
+
+	attDir := filepath.Join(srv.Cfg.DataDir, "accounts", acc.DBDir, "attachments")
+	attID := uuid.NewString()
+	bucket := strings.ToLower(attID[:2])
+	_ = os.MkdirAll(filepath.Join(attDir, bucket), 0o700)
+	relPath := "attachments/" + bucket + "/" + attID + "_bg.png"
+	if err := os.WriteFile(filepath.Join(attDir, bucket, attID+"_bg.png"), tinyPNG, 0o600); err != nil {
+		t.Fatalf("write att: %v", err)
+	}
+
+	msgID := uuid.NewString()
+	if err := srv.Store.UpsertMessage(&db.MessageDetail{
+		MessageSummary: db.MessageSummary{
+			ID:        msgID,
+			AccountID: acc.ID,
+			FolderID:  folder.ID,
+			UID:       99,
+			Subject:   "带信纸背景的邮件",
+			FromName:  "刘志利",
+			FromEmail: "liuzhili@ieslab.cn",
+			Date:      time.Now().UTC(),
+		},
+		BodyHTML: `<html><body background="/api/attachments/` + attID + `?inline=1"><p>Hello</p></body></html>`,
+		Attachments: []db.Attachment{
+			{
+				ID:          attID,
+				MessageID:   msgID,
+				Filename:    "bg.png",
+				ContentType: "image/png",
+				ContentID:   "stationery_bg@ieslab",
+				IsInline:    true,
+				SizeBytes:   int64(len(tinyPNG)),
+				StoragePath: relPath,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("upsert message: %v", err)
+	}
+
+	// Fetch message detail (authenticated)
+	req := httptest.NewRequest(http.MethodGet, "/api/messages/"+msgID, nil)
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get message failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Message db.MessageDetail `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode msg: %v", err)
+	}
+	prefix := "/api/attachments/" + attID + "?inline=1&t="
+	idx := strings.Index(payload.Message.BodyHTML, prefix)
+	if idx < 0 {
+		t.Fatalf("expected signed inline attachment URL in BodyHTML, got %q", payload.Message.BodyHTML)
+	}
+	rest := payload.Message.BodyHTML[idx:]
+	signedURL := rest[:strings.IndexByte(rest, '"')]
+
+	// Fetch signed inline attachment WITHOUT cookies (sandboxed srcdoc iframe!)
+	attReq := httptest.NewRequest(http.MethodGet, signedURL, nil)
+	attRec := httptest.NewRecorder()
+	h.ServeHTTP(attRec, attReq)
+	if attRec.Code != http.StatusOK || !bytes.Equal(attRec.Body.Bytes(), tinyPNG) {
+		t.Fatalf("expected 200 and matching inline image bytes without cookies, got %d", attRec.Code)
+	}
+
+	// Unsigned request without cookies must be rejected with 401
+	unauthReq := httptest.NewRequest(http.MethodGet, "/api/attachments/"+attID+"?inline=1", nil)
+	unauthRec := httptest.NewRecorder()
+	h.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unsigned attachment without cookie, got %d", unauthRec.Code)
+	}
+}

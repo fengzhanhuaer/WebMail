@@ -34,6 +34,7 @@ const (
 
 var (
 	reHTMLImgSrc    = regexp.MustCompile(`(?i)<img\b[^>]*?\bsrc\s*=\s*(?:"(https?://[^"]+)"|'(https?://[^']+)'|(https?://[^\s"'<>` + "`" + `]+))`)
+	reHTMLBgAttr    = regexp.MustCompile(`(?i)<[a-z]+\b[^>]*?\bbackground\s*=\s*(?:"(https?://[^"]+)"|'(https?://[^']+)'|(https?://[^\s"'<>` + "`" + `]+))`)
 	reCSSRemoteURL  = regexp.MustCompile(`(?i)url\(\s*(?:"(https?://[^"]+)"|'(https?://[^']+)'|(https?://[^)\s"']+))\s*\)`)
 	reSafeDomainDir = regexp.MustCompile(`[^a-z0-9.-]+`)
 )
@@ -194,6 +195,14 @@ func ExtractRemoteImageURLs(bodyHTML string) []string {
 	}
 
 	for _, m := range reHTMLImgSrc.FindAllStringSubmatch(bodyHTML, -1) {
+		for _, g := range m[1:] {
+			if g != "" {
+				add(g)
+				break
+			}
+		}
+	}
+	for _, m := range reHTMLBgAttr.FindAllStringSubmatch(bodyHTML, -1) {
 		for _, g := range m[1:] {
 			if g != "" {
 				add(g)

@@ -1,9 +1,10 @@
 // Email HTML sanitization for untrusted email bodies rendered inside a strictly
 // sandboxed iframe (without allow-scripts or allow-same-origin).
-// Uses code-split DOMPurify with KEEP_CONTENT: true rather than the default
-// Document.parseHTML() allowlist, because real-world emails (Outlook/Word/QQ/163/
-// Resilio) frequently wrap bodies in <center>, <font>, or legacy tags whose text
-// content gets completely deleted by the default Sanitizer API allowlist.
+// Uses code-split DOMPurify with WHOLE_DOCUMENT: true & KEEP_CONTENT: true so
+// real-world stationery/rich emails (Foxmail/Outlook/Thunderbird/NetEase/QQ) keep
+// their <head><style> blocks, <body background/bgcolor/style>, inline cid: images,
+// and legacy tags (<center>, <font>) while strictly stripping scripts and blocking
+// un-whitelisted remote images.
 
 import type { RemoteImageRule } from '../types/mail';
 
@@ -24,13 +25,19 @@ function loadDOMPurify() {
 }
 
 const REMOTE_IMG_PATTERN = /<img\b[^>]*\bsrc\s*=\s*["']?https?:\/\//i;
+const REMOTE_BG_ATTR_PATTERN = /\bbackground\s*=\s*["']?https?:\/\//i;
 const REMOTE_CSS_URL_PATTERN = /url\(\s*["']?https?:\/\//i;
 const REMOTE_CSS_URL_GLOBAL = /url\(\s*(?:"(https?:\/\/[^"]+)"|'(https?:\/\/[^']+)'|(https?:\/\/[^)\s"']+))\s*\)/gi;
+const LOCAL_API_CSS_URL_GLOBAL = /url\(\s*(?:"(\/api\/[^"]+)"|'(\/api\/[^']+)'|(\/api\/[^)\s"']+))\s*\)/gi;
 const CSS_IMPORT_PATTERN = /@import\s+[^;]+;?/gi;
 
 export function hasRemoteImages(html: string): boolean {
   if (!html) return false;
-  return REMOTE_IMG_PATTERN.test(html) || REMOTE_CSS_URL_PATTERN.test(html);
+  return (
+    REMOTE_IMG_PATTERN.test(html) ||
+    REMOTE_BG_ATTR_PATTERN.test(html) ||
+    REMOTE_CSS_URL_PATTERN.test(html)
+  );
 }
 
 export function normalizeDomain(raw: string): string {
@@ -123,6 +130,13 @@ export function extractRemoteImageInfo(rawHtml: string): RemoteImageInfo {
     }
   });
 
+  doc.querySelectorAll('[background]').forEach((el) => {
+    const bg = (el.getAttribute('background') || '').trim();
+    if (/^https?:\/\//i.test(bg)) {
+      record(bg);
+    }
+  });
+
   const scanCss = (css: string) => {
     REMOTE_CSS_URL_GLOBAL.lastIndex = 0;
     let m: RegExpExecArray | null;
@@ -145,12 +159,18 @@ export function extractRemoteImageInfo(rawHtml: string): RemoteImageInfo {
   };
 }
 
+export interface SanitizedEmailDocument {
+  headStyles: string[];
+  bodyAttrs: Record<string, string>;
+  bodyHtml: string;
+  hasExplicitBackground: boolean;
+}
+
 /**
- * Checks whether sanitized HTML has any visible text or media elements.
- * If an email's HTML part sanitizes to empty/invisible markup, the caller
- * should fall back to rendering the plain-text body instead of a blank pane.
+ * Checks whether sanitized email HTML has any visible text or media elements.
  */
-export function hasVisibleHTMLContent(html: string): boolean {
+export function hasVisibleHTMLContent(htmlOrDoc: string | SanitizedEmailDocument): boolean {
+  const html = typeof htmlOrDoc === 'string' ? htmlOrDoc : htmlOrDoc.bodyHtml;
   if (!html || !html.trim()) return false;
   const template = document.createElement('template');
   template.innerHTML = html;
@@ -174,32 +194,77 @@ export interface SanitizeRemoteOptions {
   allowDirectFallback?: boolean;
 }
 
-function rewriteOrBlockCssUrls(
+function toAbsoluteLocalApiUrl(rawPath: string): string {
+  const trimmed = (rawPath || '').trim();
+  if (!trimmed.startsWith('/api/')) return trimmed;
+  if (typeof window === 'undefined' || !window.location?.origin) return trimmed;
+  try {
+    return new URL(trimmed, window.location.origin).toString();
+  } catch {
+    return trimmed;
+  }
+}
+
+function rewriteCssUrls(
   css: string,
   resolvedMap: Record<string, string>,
   allowDirectFallback: boolean
 ): string {
-  return css.replace(REMOTE_CSS_URL_GLOBAL, (full, g1, g2, g3) => {
+  let out = css.replace(CSS_IMPORT_PATTERN, '');
+  if (REMOTE_CSS_URL_PATTERN.test(out)) {
+    out = out.replace(REMOTE_CSS_URL_GLOBAL, (full, g1, g2, g3) => {
+      const raw = (g1 || g2 || g3 || '').trim();
+      const localUrl = resolvedMap[raw];
+      if (localUrl) {
+        return `url("${localUrl.replace(/"/g, '%22')}")`;
+      }
+      return allowDirectFallback ? full : 'none';
+    });
+  }
+  out = out.replace(LOCAL_API_CSS_URL_GLOBAL, (_full, g1, g2, g3) => {
     const raw = (g1 || g2 || g3 || '').trim();
-    const localUrl = resolvedMap[raw];
-    if (localUrl) {
-      return `url("${localUrl.replace(/"/g, '%22')}")`;
-    }
-    return allowDirectFallback ? full : 'none';
+    const abs = toAbsoluteLocalApiUrl(raw);
+    return `url("${abs.replace(/"/g, '%22')}")`;
   });
+  return out;
 }
 
+function rewriteImageResourceUrl(
+  raw: string,
+  resolvedMap: Record<string, string>,
+  allowDirectFallback: boolean
+): { url: string; blocked: boolean } {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return { url: '', blocked: false };
+  if (/^https?:\/\//i.test(trimmed)) {
+    const localUrl = resolvedMap[trimmed];
+    if (localUrl) return { url: localUrl, blocked: false };
+    if (allowDirectFallback) return { url: trimmed, blocked: false };
+    return { url: '', blocked: true };
+  }
+  if (trimmed.startsWith('/api/')) {
+    return { url: toAbsoluteLocalApiUrl(trimmed), blocked: false };
+  }
+  if (/^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,/i.test(trimmed)) {
+    return { url: trimmed, blocked: false };
+  }
+  return { url: '', blocked: false };
+}
+
+const PRESERVED_BODY_ATTRS = ['style', 'background', 'bgcolor', 'text', 'link', 'class', 'dir', 'lang'];
+
 /**
- * Sanitizes untrusted email HTML for safe rendering inside a sandboxed iframe.
- * Preserves legacy email formatting (<center>, <font>, inline styles, <style>)
- * while stripping executable content and rewriting allowed remote images to
- * locally cached WebMail URLs (blocking un-whitelisted remote images).
+ * Sanitizes untrusted email HTML into a structured document preserving <head><style>,
+ * <body background/bgcolor/style>, inline cid: images (resolved to absolute signed URLs),
+ * and whitelisted remote images (rewritten to locally cached URLs).
  */
-export async function sanitizeEmailHTML(
+export async function sanitizeEmailDocument(
   rawHtml: string,
   options: boolean | SanitizeRemoteOptions = false
-): Promise<string> {
-  if (!rawHtml || !rawHtml.trim()) return '';
+): Promise<SanitizedEmailDocument> {
+  if (!rawHtml || !rawHtml.trim()) {
+    return { headStyles: [], bodyAttrs: {}, bodyHtml: '', hasExplicitBackground: false };
+  }
 
   const opts: SanitizeRemoteOptions =
     typeof options === 'boolean' ? { allowDirectFallback: options } : options || {};
@@ -209,61 +274,219 @@ export async function sanitizeEmailHTML(
   const DOMPurify = await loadDOMPurify();
   const cleaned = DOMPurify.sanitize(rawHtml, {
     USE_PROFILES: { html: true },
-    FORCE_BODY: true,
+    WHOLE_DOCUMENT: true,
     KEEP_CONTENT: true,
     ADD_TAGS: ['style', 'center', 'font', 'big', 'tt'],
-    ADD_ATTR: ['target', 'bgcolor', 'color', 'face', 'size', 'align', 'valign', 'cellpadding', 'cellspacing', 'border', 'width', 'height'],
-    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'select', 'meta', 'base', 'link', 'applet'],
-    FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur', 'srcdoc', 'formaction'],
+    ADD_ATTR: [
+      'target',
+      'background',
+      'bgcolor',
+      'color',
+      'face',
+      'size',
+      'align',
+      'valign',
+      'cellpadding',
+      'cellspacing',
+      'border',
+      'width',
+      'height',
+      'text',
+      'link',
+      'vlink',
+      'alink',
+      'dir',
+      'lang',
+      'class',
+    ],
+    FORBID_TAGS: [
+      'script',
+      'iframe',
+      'object',
+      'embed',
+      'form',
+      'input',
+      'button',
+      'textarea',
+      'select',
+      'meta',
+      'base',
+      'link',
+      'applet',
+    ],
+    FORBID_ATTR: [
+      'onerror',
+      'onload',
+      'onclick',
+      'onmouseover',
+      'onfocus',
+      'onblur',
+      'srcdoc',
+      'formaction',
+    ],
     ALLOW_DATA_ATTR: false,
   });
 
-  // Parse sanitized fragment in an inert DOM to enforce link targets and remote-image policy
-  const template = document.createElement('template');
-  template.innerHTML = cleaned;
+  const doc = new DOMParser().parseFromString(cleaned, 'text/html');
 
-  template.content.querySelectorAll('a').forEach((a) => {
+  // 1. Collect & sanitize <style> elements from <head>
+  const headStyles: string[] = [];
+  let hasExplicitBackground = false;
+
+  const detectExplicitBgInCss = (css: string) => {
+    if (/\bbackground(?:-image|-color)?\s*:/i.test(css) && /url\(/i.test(css)) {
+      hasExplicitBackground = true;
+    } else if (/\bbody\b[^{]*\{[^}]*\bbackground(?:-color|-image)?\s*:/i.test(css)) {
+      hasExplicitBackground = true;
+    }
+  };
+
+  doc.head?.querySelectorAll('style').forEach((styleEl) => {
+    const css = rewriteCssUrls(styleEl.textContent || '', resolvedMap, allowDirectFallback).trim();
+    if (css) {
+      detectExplicitBgInCss(css);
+      headStyles.push(css);
+    }
+  });
+
+  const body = doc.body;
+  if (!body) {
+    return { headStyles, bodyAttrs: {}, bodyHtml: '', hasExplicitBackground };
+  }
+
+  // 2. Sanitize links, styles, images, and [background] inside body
+  body.querySelectorAll('a').forEach((a) => {
     a.setAttribute('target', '_blank');
     a.setAttribute('rel', 'noopener noreferrer nofollow');
   });
 
-  template.content.querySelectorAll('style').forEach((styleEl) => {
-    let css = (styleEl.textContent || '').replace(CSS_IMPORT_PATTERN, '');
-    if (REMOTE_CSS_URL_PATTERN.test(css)) {
-      css = rewriteOrBlockCssUrls(css, resolvedMap, allowDirectFallback);
-    }
+  body.querySelectorAll('style').forEach((styleEl) => {
+    const css = rewriteCssUrls(styleEl.textContent || '', resolvedMap, allowDirectFallback);
+    detectExplicitBgInCss(css);
     styleEl.textContent = css;
   });
 
-  template.content.querySelectorAll('img').forEach((img) => {
+  body.querySelectorAll('img').forEach((img) => {
     const src = (img.getAttribute('src') || '').trim();
     if (/^https?:\/\//i.test(src)) {
-      const localUrl = resolvedMap[src];
-      if (localUrl) {
-        img.setAttribute('src', localUrl);
-      } else if (!allowDirectFallback) {
+      const res = rewriteImageResourceUrl(src, resolvedMap, allowDirectFallback);
+      if (res.url) {
+        img.setAttribute('src', res.url);
+      } else if (res.blocked) {
         img.removeAttribute('src');
         img.setAttribute('alt', img.getAttribute('alt') || '[远程图片已拦截]');
         img.setAttribute('data-blocked-img', '1');
       }
+    } else if (src.startsWith('/api/')) {
+      img.setAttribute('src', toAbsoluteLocalApiUrl(src));
     }
   });
 
-  template.content.querySelectorAll('[style]').forEach((el) => {
+  body.querySelectorAll('[background]').forEach((el) => {
+    const rawBg = (el.getAttribute('background') || '').trim();
+    const res = rewriteImageResourceUrl(rawBg, resolvedMap, allowDirectFallback);
+    if (res.url) {
+      el.setAttribute('background', res.url);
+      hasExplicitBackground = true;
+    } else {
+      el.removeAttribute('background');
+    }
+  });
+
+  body.querySelectorAll('[style]').forEach((el) => {
     const style = el.getAttribute('style') || '';
-    if (REMOTE_CSS_URL_PATTERN.test(style)) {
-      el.setAttribute('style', rewriteOrBlockCssUrls(style, resolvedMap, allowDirectFallback));
+    const updated = rewriteCssUrls(style, resolvedMap, allowDirectFallback);
+    if (updated !== style) {
+      el.setAttribute('style', updated);
     }
   });
 
-  return template.innerHTML;
+  // 3. Extract & sanitize <body> attributes (stationery backgrounds, bgcolor, inline typography)
+  const bodyAttrs: Record<string, string> = {};
+  for (const attr of PRESERVED_BODY_ATTRS) {
+    const val = body.getAttribute(attr);
+    if (val === null || val === '') continue;
+    if (attr === 'background') {
+      const res = rewriteImageResourceUrl(val, resolvedMap, allowDirectFallback);
+      if (res.url) {
+        bodyAttrs.background = res.url;
+        hasExplicitBackground = true;
+      }
+    } else if (attr === 'style') {
+      const updated = rewriteCssUrls(val, resolvedMap, allowDirectFallback).trim();
+      if (updated) {
+        bodyAttrs.style = updated;
+        if (/\bbackground(?:-color|-image)?\s*:/i.test(updated)) {
+          hasExplicitBackground = true;
+        }
+      }
+    } else {
+      bodyAttrs[attr] = val;
+      if (attr === 'bgcolor') {
+        hasExplicitBackground = true;
+      }
+    }
+  }
+
+  // Mirror legacy <body background="..."> into inline CSS background-image so it always tiles cleanly
+  if (bodyAttrs.background) {
+    const bgDecl = `background-image: url("${bodyAttrs.background.replace(/"/g, '%22')}"); background-repeat: repeat;`;
+    if (!bodyAttrs.style) {
+      bodyAttrs.style = bgDecl;
+    } else if (!/\bbackground-image\s*:/i.test(bodyAttrs.style)) {
+      bodyAttrs.style = `${bgDecl} ${bodyAttrs.style}`;
+    }
+  }
+
+  return {
+    headStyles,
+    bodyAttrs,
+    bodyHtml: body.innerHTML,
+    hasExplicitBackground,
+  };
 }
 
-export function buildEmailIframeSrcDoc(sanitizedBody: string, darkMode: boolean): string {
-  const bg = darkMode ? '#161d29' : '#ffffff';
-  const fg = darkMode ? '#e6edf7' : '#1e293b';
-  const link = darkMode ? '#60a5fa' : '#0b6ef3';
-  const border = darkMode ? '#33435e' : '#cbd5e1';
+/** Backwards-compatible wrapper returning sanitized body HTML string. */
+export async function sanitizeEmailHTML(
+  rawHtml: string,
+  options: boolean | SanitizeRemoteOptions = false
+): Promise<string> {
+  const doc = await sanitizeEmailDocument(rawHtml, options);
+  return doc.bodyHtml;
+}
+
+function escapeHtmlAttr(v: string): string {
+  return v
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export function buildEmailIframeSrcDoc(
+  sanitized: string | SanitizedEmailDocument,
+  darkMode: boolean
+): string {
+  const doc: SanitizedEmailDocument =
+    typeof sanitized === 'string'
+      ? { headStyles: [], bodyAttrs: {}, bodyHtml: sanitized, hasExplicitBackground: false }
+      : sanitized;
+
+  // When an email brings its own stationery background / bgcolor (e.g. Foxmail/NetEase paper),
+  // keep crisp dark ink on the email's paper background so text never becomes unreadable in dark mode.
+  const useDarkPaper = darkMode && !doc.hasExplicitBackground;
+  const bg = useDarkPaper ? '#161d29' : '#ffffff';
+  const fg = useDarkPaper ? '#e6edf7' : '#1e293b';
+  const link = useDarkPaper ? '#60a5fa' : '#0b6ef3';
+  const border = useDarkPaper ? '#33435e' : '#cbd5e1';
+
+  const emailStylesHtml = doc.headStyles
+    .map((css) => `<style>${css.replace(/<\/style/gi, '<\\/style')}</style>`)
+    .join('\n');
+
+  const bodyAttrStr = Object.entries(doc.bodyAttrs)
+    .map(([k, v]) => ` ${k}="${escapeHtmlAttr(v)}"`)
+    .join('');
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -271,16 +494,23 @@ export function buildEmailIframeSrcDoc(sanitizedBody: string, darkMode: boolean)
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <style>
-  html, body {
+  html {
+    height: 100%;
     margin: 0;
-    padding: 4px 2px 24px 2px;
-    background: ${bg};
+    padding: 0;
+  }
+  body {
+    min-height: 100%;
+    margin: 0;
+    padding: 18px 24px 32px 24px;
+    box-sizing: border-box;
+    background-color: ${bg};
     color: ${fg};
     font-family: "Inter", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
     font-size: 14px;
     line-height: 1.65;
     word-wrap: break-word;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
   }
   a { color: ${link}; }
   img { max-width: 100%; height: auto; }
@@ -291,12 +521,12 @@ export function buildEmailIframeSrcDoc(sanitizedBody: string, darkMode: boolean)
     border-radius: 6px;
     font-size: 12px;
     color: #94a3b8;
-    background: rgba(148,163,184,0.08);
+    background-color: rgba(148,163,184,0.08);
   }
-  table { max-width: 100%; border-collapse: collapse; }
+  table { max-width: 100%; }
   pre, code {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    background: rgba(148,163,184,0.12);
+    background-color: rgba(148,163,184,0.12);
     border-radius: 4px;
     padding: 2px 5px;
     white-space: pre-wrap;
@@ -308,7 +538,8 @@ export function buildEmailIframeSrcDoc(sanitizedBody: string, darkMode: boolean)
     opacity: 0.85;
   }
 </style>
+${emailStylesHtml}
 </head>
-<body>${sanitizedBody}</body>
+<body${bodyAttrStr}>${doc.bodyHtml}</body>
 </html>`;
 }

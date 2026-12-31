@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
+  ChevronUp,
   Code,
   Download,
   FolderInput,
@@ -22,10 +24,11 @@ import {
   Trash2,
   UserCheck,
   UserPlus,
+  Users,
 } from 'lucide-react';
-import type { Account, Contact, MessageDetail, RemoteImageRule, RemoteImageRuleKind } from '../types/mail';
+import type { Account, Address, Contact, MessageDetail, RemoteImageRule, RemoteImageRuleKind } from '../types/mail';
 import { api } from '../lib/api';
-import { formatAddress, formatBytes, formatFullDate, getInitials, providerLabel } from '../lib/format';
+import { formatBytes, formatFullDate, getInitials, providerLabel } from '../lib/format';
 import {
   buildEmailIframeSrcDoc,
   domainMatchesRule,
@@ -34,7 +37,7 @@ import {
   extractUrlHost,
   hasVisibleHTMLContent,
   isRemoteImageUrlAllowed,
-  sanitizeEmailHTML,
+  sanitizeEmailDocument,
 } from '../lib/sanitize';
 
 interface ReadingPaneProps {
@@ -47,6 +50,7 @@ interface ReadingPaneProps {
   onAddRemoteImageWhitelist: (domains: string[], kind: RemoteImageRuleKind) => Promise<void>;
   onOpenRemoteImageSettings: () => void;
   onSaveSenderContact: (name: string, email: string) => Promise<void>;
+  onSaveBatchContacts: (items: Array<{ name: string; email: string }>) => Promise<void>;
   onReply: (msg: MessageDetail, replyAll: boolean) => void;
   onForward: (msg: MessageDetail) => void;
   onToggleSeen: (msg: MessageDetail) => void;
@@ -67,6 +71,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   onAddRemoteImageWhitelist,
   onOpenRemoteImageSettings,
   onSaveSenderContact,
+  onSaveBatchContacts,
   onReply,
   onForward,
   onToggleSeen,
@@ -88,6 +93,11 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     fallbackToPlain: boolean;
   }>({ messageId: '', srcDoc: '', fallbackToPlain: false });
   const [moveOpen, setMoveOpen] = useState(false);
+  const [toExpanded, setToExpanded] = useState(false);
+  const [ccExpanded, setCcExpanded] = useState(false);
+  const [savingEmailKey, setSavingEmailKey] = useState<string>('');
+  const [savingBatch, setSavingBatch] = useState(false);
+  const [copiedEmailKey, setCopiedEmailKey] = useState<string>('');
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const remoteMenuRef = useRef<HTMLDivElement>(null);
@@ -100,6 +110,11 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     setPlainMode(false);
     setMoveOpen(false);
     setRemoteMenuOpen(false);
+    setToExpanded(false);
+    setCcExpanded(false);
+    setSavingEmailKey('');
+    setSavingBatch(false);
+    setCopiedEmailKey('');
     setResolvedRemoteMap({});
     setCachingRemote(false);
     attemptedUrlsRef.current = new Set();
@@ -215,16 +230,16 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
       setHtmlRenderState({ messageId: msgId, srcDoc: '', fallbackToPlain: false });
       return;
     }
-    sanitizeEmailHTML(message.bodyHtml, { resolvedMap: resolvedRemoteMap })
-      .then((clean) => {
+    sanitizeEmailDocument(message.bodyHtml, { resolvedMap: resolvedRemoteMap })
+      .then((cleanDoc) => {
         if (!active) return;
-        if (!hasVisibleHTMLContent(clean)) {
+        if (!hasVisibleHTMLContent(cleanDoc)) {
           setHtmlRenderState({ messageId: msgId, srcDoc: '', fallbackToPlain: true });
           return;
         }
         setHtmlRenderState({
           messageId: msgId,
-          srcDoc: buildEmailIframeSrcDoc(clean, darkMode),
+          srcDoc: buildEmailIframeSrcDoc(cleanDoc, darkMode),
           fallbackToPlain: false,
         });
       })
@@ -254,11 +269,68 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     return (acc?.folders || []).filter((f) => f.id !== message.folderId && f.role !== 'all');
   }, [accounts, message]);
 
+  const contactEmailSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const c of contacts) {
+      const em = (c.email || '').trim().toLowerCase();
+      if (em) s.add(em);
+    }
+    return s;
+  }, [contacts]);
+
   const senderInContacts = useMemo(() => {
     const email = (message?.fromEmail || '').trim().toLowerCase();
-    if (!email) return false;
-    return contacts.some((c) => c.email.toLowerCase() === email);
-  }, [message?.fromEmail, contacts]);
+    return Boolean(email && contactEmailSet.has(email));
+  }, [message?.fromEmail, contactEmailSet]);
+
+  const unsavedRecipients = useMemo(() => {
+    if (!message) return [] as Array<{ name: string; email: string }>;
+    const seen = new Set<string>();
+    const out: Array<{ name: string; email: string }> = [];
+    for (const addr of [...(message.to || []), ...(message.cc || [])]) {
+      const em = (addr.email || '').trim();
+      const key = em.toLowerCase();
+      if (!em || contactEmailSet.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      const cleanName = addr.name && addr.name.trim().toLowerCase() !== key ? addr.name.trim() : '';
+      out.push({ name: cleanName, email: em });
+    }
+    return out;
+  }, [message, contactEmailSet]);
+
+  const handleSaveSingleContact = async (name: string, email: string) => {
+    const em = (email || '').trim();
+    if (!em) return;
+    const key = em.toLowerCase();
+    const cleanName = name && name.trim().toLowerCase() !== key ? name.trim() : '';
+    setSavingEmailKey(key);
+    try {
+      await onSaveSenderContact(cleanName, em);
+    } finally {
+      setSavingEmailKey((cur) => (cur === key ? '' : cur));
+    }
+  };
+
+  const handleSaveAllUnsaved = async () => {
+    if (unsavedRecipients.length === 0 || savingBatch) return;
+    setSavingBatch(true);
+    try {
+      await onSaveBatchContacts(unsavedRecipients);
+    } finally {
+      setSavingBatch(false);
+    }
+  };
+
+  const handleCopyEmail = (email: string) => {
+    const em = (email || '').trim();
+    if (!em) return;
+    const key = em.toLowerCase();
+    navigator.clipboard?.writeText(em).catch(() => {});
+    setCopiedEmailKey(key);
+    window.setTimeout(() => {
+      setCopiedEmailKey((cur) => (cur === key ? '' : cur));
+    }, 1500);
+  };
 
   const downloadableAttachments = useMemo(() => {
     if (!message?.attachments) return [];
@@ -392,9 +464,9 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
       </div>
 
       {/* Email Header Card */}
-      <div className="px-6 py-4 border-b shrink-0 space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
+      <div className="px-6 py-3.5 border-b shrink-0 space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
         <div className="flex items-start justify-between gap-4">
-          <h1 className="text-lg font-bold leading-snug break-words">{message.subject || '(无主题)'}</h1>
+          <h1 className="text-[17px] font-bold leading-snug break-words">{message.subject || '(无主题)'}</h1>
           <span
             className="text-[11px] px-2 py-0.5 rounded-full font-semibold shrink-0"
             style={{ background: `${message.accountColor}1E`, color: message.accountColor }}
@@ -405,26 +477,31 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 
         <div className="flex items-start gap-3">
           <div
-            className="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold text-sm shrink-0"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-white font-bold text-xs shrink-0 mt-0.5"
             style={{ background: message.accountColor || 'var(--accent)' }}
           >
             {getInitials(message.fromName, message.fromEmail)}
           </div>
-          <div className="flex-1 min-w-0 text-xs space-y-1">
-            <div className="flex items-baseline justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="flex-1 min-w-0 text-xs space-y-1.5">
+            {/* Sender Row */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                 <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {message.fromName || message.fromEmail}
+                  {message.fromName && message.fromName.trim().toLowerCase() !== (message.fromEmail || '').trim().toLowerCase()
+                    ? message.fromName
+                    : message.fromEmail}
                 </span>
-                {message.fromName && (
-                  <span style={{ color: 'var(--text-muted)' }}>
-                    &lt;{message.fromEmail}&gt;
-                  </span>
-                )}
+                {message.fromName &&
+                  message.fromEmail &&
+                  message.fromName.trim().toLowerCase() !== message.fromEmail.trim().toLowerCase() && (
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      &lt;{message.fromEmail}&gt;
+                    </span>
+                  )}
                 {message.fromEmail && (
                   senderInContacts ? (
                     <span
-                      title="已在通讯录中"
+                      title="发件人已在通讯录中"
                       className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10.5px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                     >
                       <UserCheck size={11} />
@@ -433,42 +510,77 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                   ) : (
                     <button
                       type="button"
-                      onClick={() => onSaveSenderContact(message.fromName || '', message.fromEmail)}
-                      title="将发件人保存到通讯录"
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10.5px] border cursor-pointer hover:border-blue-500 transition-colors"
+                      disabled={savingEmailKey === message.fromEmail.trim().toLowerCase()}
+                      onClick={() => handleSaveSingleContact(message.fromName || '', message.fromEmail)}
+                      title="将发件人收藏到通讯录"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10.5px] border cursor-pointer hover:border-blue-500 transition-colors disabled:opacity-60"
                       style={{
                         borderColor: 'var(--border-subtle)',
                         color: 'var(--accent)',
                         background: 'var(--bg-app)',
                       }}
                     >
-                      <UserPlus size={11} />
-                      <span>加入通讯录</span>
+                      {savingEmailKey === message.fromEmail.trim().toLowerCase() ? (
+                        <Loader2 size={11} className="animate-spin" />
+                      ) : (
+                        <UserPlus size={11} />
+                      )}
+                      <span>收藏联系人</span>
                     </button>
                   )
                 )}
               </div>
-              <span style={{ color: 'var(--text-muted)' }}>{formatFullDate(message.date)}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {unsavedRecipients.length >= 2 && (
+                  <button
+                    type="button"
+                    disabled={savingBatch}
+                    onClick={handleSaveAllUnsaved}
+                    title={`将本邮件中尚未收藏的 ${unsavedRecipients.length} 位收件人/抄送人一键加入通讯录`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium border cursor-pointer hover:border-blue-500 transition-colors disabled:opacity-60"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--accent)',
+                      background: 'var(--bg-app)',
+                    }}
+                  >
+                    {savingBatch ? <Loader2 size={11} className="animate-spin" /> : <Users size={11} />}
+                    <span>收藏全部收件人 ({unsavedRecipients.length})</span>
+                  </button>
+                )}
+                <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                  {formatFullDate(message.date)}
+                </span>
+              </div>
             </div>
 
-            <div className="flex flex-wrap gap-x-4 gap-y-0.5" style={{ color: 'var(--text-secondary)' }}>
-              {message.to?.length > 0 && (
-                <span>
-                  <strong className="font-medium" style={{ color: 'var(--text-muted)' }}>
-                    收件人:{' '}
-                  </strong>
-                  {message.to.map(formatAddress).join(', ')}
-                </span>
-              )}
-              {message.cc?.length > 0 && (
-                <span>
-                  <strong className="font-medium" style={{ color: 'var(--text-muted)' }}>
-                    抄送:{' '}
-                  </strong>
-                  {message.cc.map(formatAddress).join(', ')}
-                </span>
-              )}
-            </div>
+            {/* To & Cc Recipient Chips with per-recipient contact bookmarking */}
+            {message.to?.length > 0 && (
+              <RecipientRow
+                label="收件人"
+                addresses={message.to}
+                expanded={toExpanded}
+                onToggleExpand={() => setToExpanded((v) => !v)}
+                contactEmailSet={contactEmailSet}
+                savingEmailKey={savingEmailKey}
+                copiedEmailKey={copiedEmailKey}
+                onSaveContact={handleSaveSingleContact}
+                onCopyEmail={handleCopyEmail}
+              />
+            )}
+            {message.cc?.length > 0 && (
+              <RecipientRow
+                label="抄送"
+                addresses={message.cc}
+                expanded={ccExpanded}
+                onToggleExpand={() => setCcExpanded((v) => !v)}
+                contactEmailSet={contactEmailSet}
+                savingEmailKey={savingEmailKey}
+                copiedEmailKey={copiedEmailKey}
+                onSaveContact={handleSaveSingleContact}
+                onCopyEmail={handleCopyEmail}
+              />
+            )}
           </div>
         </div>
 
@@ -690,7 +802,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
               title="邮件正文"
               sandbox="allow-popups allow-popups-to-escape-sandbox"
               srcDoc={htmlRenderState.srcDoc}
-              className="w-full flex-1 min-h-0 border-0 px-5 pt-3"
+              className="w-full flex-1 min-h-0 border-0"
               style={{ background: 'var(--bg-surface)' }}
             />
           ) : (
@@ -710,6 +822,137 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
         )}
       </div>
     </main>
+  );
+};
+
+const COLLAPSE_RECIPIENT_THRESHOLD = 10;
+const COLLAPSE_RECIPIENT_PREVIEW = 8;
+
+interface RecipientRowProps {
+  label: string;
+  addresses: Address[];
+  expanded: boolean;
+  onToggleExpand: () => void;
+  contactEmailSet: Set<string>;
+  savingEmailKey: string;
+  copiedEmailKey: string;
+  onSaveContact: (name: string, email: string) => void;
+  onCopyEmail: (email: string) => void;
+}
+
+const RecipientRow: React.FC<RecipientRowProps> = ({
+  label,
+  addresses,
+  expanded,
+  onToggleExpand,
+  contactEmailSet,
+  savingEmailKey,
+  copiedEmailKey,
+  onSaveContact,
+  onCopyEmail,
+}) => {
+  const canCollapse = addresses.length > COLLAPSE_RECIPIENT_THRESHOLD;
+  const visible = canCollapse && !expanded ? addresses.slice(0, COLLAPSE_RECIPIENT_PREVIEW) : addresses;
+  const hiddenCount = addresses.length - visible.length;
+
+  return (
+    <div className="flex items-start gap-2">
+      <span
+        className="text-[11.5px] font-medium shrink-0 pt-0.5 select-none"
+        style={{ color: 'var(--text-muted)', minWidth: '38px' }}
+      >
+        {label}:
+      </span>
+      <div className="flex-1 min-w-0 flex flex-wrap items-center gap-1">
+        {visible.map((addr, idx) => {
+          const email = (addr.email || '').trim();
+          const key = email.toLowerCase();
+          const rawName = (addr.name || '').trim();
+          const hasDistinctName = Boolean(rawName && rawName.toLowerCase() !== key);
+          const inContacts = Boolean(key && contactEmailSet.has(key));
+          const isSaving = Boolean(key && savingEmailKey === key);
+          const isCopied = Boolean(key && copiedEmailKey === key);
+
+          return (
+            <span
+              key={`${key || rawName}-${idx}`}
+              className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full border text-[11.5px] leading-tight transition-colors"
+              style={{
+                background: 'var(--bg-app)',
+                borderColor: inContacts ? 'rgba(16, 185, 129, 0.32)' : 'var(--border-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => onCopyEmail(email)}
+                title={email ? `点击复制邮箱：${email}` : rawName}
+                className="inline-flex items-center gap-1 cursor-pointer hover:underline truncate max-w-[260px]"
+              >
+                {hasDistinctName ? (
+                  <>
+                    <span className="font-medium truncate">{rawName}</span>
+                    <span className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                      &lt;{email}&gt;
+                    </span>
+                  </>
+                ) : (
+                  <span className="font-medium truncate">{email || rawName}</span>
+                )}
+                {isCopied && <Check size={11} className="text-emerald-500 shrink-0" />}
+              </button>
+              {email && (
+                inContacts ? (
+                  <span
+                    title={`${rawName || email} 已在通讯录中`}
+                    className="inline-flex items-center justify-center w-4 h-4 rounded-full text-emerald-600 dark:text-emerald-400 shrink-0"
+                  >
+                    <UserCheck size={11} />
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => onSaveContact(rawName, email)}
+                    title={`收藏 ${rawName || email} 到通讯录`}
+                    aria-label={`收藏 ${rawName || email} 到通讯录`}
+                    className="inline-flex items-center justify-center w-4 h-4 rounded-full cursor-pointer hover:bg-blue-500/15 hover:text-blue-600 dark:hover:text-blue-400 transition-colors shrink-0 disabled:opacity-50"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {isSaving ? <Loader2 size={11} className="animate-spin" /> : <UserPlus size={11} />}
+                  </button>
+                )
+              )}
+            </span>
+          );
+        })}
+
+        {canCollapse && (
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[11px] font-medium border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--accent)',
+              background: 'var(--bg-surface)',
+            }}
+          >
+            {expanded ? (
+              <>
+                <ChevronUp size={12} />
+                <span>收起</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown size={12} />
+                <span>+{hiddenCount} 人（共 {addresses.length} 人）</span>
+              </>
+            )}
+          </button>
+        )}
+      </div>
+    </div>
   );
 };
 

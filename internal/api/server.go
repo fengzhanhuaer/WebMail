@@ -69,7 +69,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/messages/{id}", s.requireAuth(s.handleDeleteMessage))
 	mux.HandleFunc("POST /api/messages/send", s.requireAuth(s.handleSendMessage))
 
-	mux.HandleFunc("GET /api/attachments/{id}", s.requireAuth(s.handleGetAttachment))
+	mux.HandleFunc("GET /api/attachments/{id}", s.handleGetAttachment)
 
 	mux.HandleFunc("GET /api/remote-images/whitelist", s.requireAuth(s.handleGetRemoteImageWhitelist))
 	mux.HandleFunc("POST /api/remote-images/whitelist", s.requireAuth(s.handleAddRemoteImageWhitelist))

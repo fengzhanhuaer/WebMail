@@ -7,7 +7,9 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -79,7 +81,37 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		go s.syncFlagsAsync(msg.AccountID, msg.FolderID, msg.UID, &seen, nil)
 	}
 
+	// Sign inline attachment URLs so they load inside the strictly sandboxed srcdoc iframe
+	s.signInlineAttachmentsInHTML(msg)
+
 	writeJSON(w, http.StatusOK, map[string]any{"message": msg})
+}
+
+func (s *Server) signInlineAttachmentsInHTML(msg *db.MessageDetail) {
+	if msg == nil || msg.BodyHTML == "" || len(msg.Attachments) == 0 || s.Vault == nil {
+		return
+	}
+	htmlStr := msg.BodyHTML
+	for _, att := range msg.Attachments {
+		if att.ID == "" {
+			continue
+		}
+		tok := s.Vault.SignResource("att:"+att.ID, 24*time.Hour)
+		signedURL := fmt.Sprintf("/api/attachments/%s?inline=1&t=%s", att.ID, tok)
+		plainInlineURL := fmt.Sprintf("/api/attachments/%s?inline=1", att.ID)
+		if strings.Contains(htmlStr, plainInlineURL) {
+			htmlStr = strings.ReplaceAll(htmlStr, plainInlineURL, signedURL)
+		}
+		if att.ContentID != "" {
+			cidRe := regexp.MustCompile(`(?i)cid:` + regexp.QuoteMeta(att.ContentID))
+			htmlStr = cidRe.ReplaceAllString(htmlStr, signedURL)
+			if esc := url.PathEscape(att.ContentID); esc != att.ContentID {
+				cidEscRe := regexp.MustCompile(`(?i)cid:` + regexp.QuoteMeta(esc))
+				htmlStr = cidEscRe.ReplaceAllString(htmlStr, signedURL)
+			}
+		}
+	}
+	msg.BodyHTML = htmlStr
 }
 
 func (s *Server) handleUpdateMessageFlags(w http.ResponseWriter, r *http.Request) {
@@ -261,7 +293,14 @@ func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
+	id := strings.TrimSpace(r.PathValue("id"))
+	// Accept either logged-in session cookie OR a valid HMAC resource token (needed inside sandboxed srcdoc iframe)
+	token := strings.TrimSpace(r.URL.Query().Get("t"))
+	if !s.isAuthenticated(r) && (s.Vault == nil || !s.Vault.VerifyResource("att:"+id, token)) {
+		writeError(w, http.StatusUnauthorized, "未登录或会话已过期，请重新登录")
+		return
+	}
+
 	att, err := s.Store.GetAttachment(id)
 	if err != nil || att == nil {
 		http.NotFound(w, r)
@@ -284,9 +323,12 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 		ct = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	dispType := "attachment"
 	if r.URL.Query().Get("inline") == "1" && strings.HasPrefix(strings.ToLower(ct), "image/") {
 		dispType = "inline"
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		w.Header().Set("Content-Security-Policy", "sandbox")
 	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(dispType, map[string]string{"filename": att.Filename}))
 	_, _ = io.Copy(w, f)

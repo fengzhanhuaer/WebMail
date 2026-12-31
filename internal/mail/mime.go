@@ -203,13 +203,13 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 		}
 	}
 
-	// Rewrite cid: inline image references to our local authenticated attachment endpoint
+	// Rewrite cid: inline image references (case-insensitive) to our local attachment endpoint
 	if bodyHTML != "" && len(attachments) > 0 {
 		for _, att := range attachments {
 			if att.ContentID != "" {
 				apiURL := fmt.Sprintf("/api/attachments/%s?inline=1", att.ID)
-				bodyHTML = strings.ReplaceAll(bodyHTML, "cid:"+att.ContentID, apiURL)
-				bodyHTML = strings.ReplaceAll(bodyHTML, "CID:"+att.ContentID, apiURL)
+				cidRe := regexp.MustCompile(`(?i)cid:` + regexp.QuoteMeta(att.ContentID))
+				bodyHTML = cidRe.ReplaceAllString(bodyHTML, apiURL)
 			}
 		}
 	}
