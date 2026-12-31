@@ -124,13 +124,32 @@ jobs:
           VERSION: ${{ needs.test.outputs.version }}
           BUILD_TIME: ${{ needs.test.outputs.build_time }}
         run: |
+          retry() {
+            local max_attempts=4
+            local delay=5
+            local attempt=1
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                echo "Command failed after ${attempt} attempts: $*" >&2
+                return 1
+              fi
+              echo "Attempt ${attempt} failed (transient GitHub API error?); retrying in ${delay}s..." >&2
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+
           COMMIT_MSG="$(git log -1 --pretty=%s)"
           BODY="$(printf '最新构建：%s (%s)\n\n变更说明：%s' "${VERSION}" "${BUILD_TIME}" "${COMMIT_MSG}")"
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest release/* --clobber
-            gh release edit latest --title "WebMail Latest (${VERSION})" --notes "${BODY}"
+            retry gh release upload latest release/* --clobber
+            retry gh release edit latest --title "WebMail Latest (${VERSION})" --notes "${BODY}"
           else
-            gh release create latest release/* --title "WebMail Latest (${VERSION})" --notes "${BODY}"
+            retry gh release create latest release/* --title "WebMail Latest (${VERSION})" --notes "${BODY}"
           fi
 
   docker:
