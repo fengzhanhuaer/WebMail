@@ -64,7 +64,7 @@ func (s *ClientService) SyncRemoteContacts(ctx context.Context, acc *db.Account)
 	switch {
 	case explicitCardDAV != "":
 		res.Protocol = "carddav"
-		records, res.Endpoint, err = s.syncCardDAVContacts(ctx, acc, []string{explicitCardDAV})
+		records, res.Endpoint, err = s.syncCardDAVContacts(ctx, acc, expandExplicitCardDAVCandidates(explicitCardDAV, acc))
 	case acc.Provider == "gmail" && acc.AuthMethod == "oauth2":
 		res.Protocol = "google-people"
 		res.Endpoint = "https://people.googleapis.com/v1/people/me/connections"
@@ -353,6 +353,77 @@ func (s *ClientService) syncMicrosoftContacts(ctx context.Context, acc *db.Accou
 // 3. Standard CardDAV (RFC 6352 + RFC 6764) — QQ, 163, Coremail, iCloud, Custom
 // ============================================================================
 
+func expandExplicitCardDAVCandidates(rawURL string, acc *db.Account) []string {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return nil
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			return
+		}
+		if _, ok := seen[u]; ok {
+			return
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		add(s)
+		return out
+	}
+
+	origin := u.Scheme + "://" + u.Host
+	cleanPath := strings.TrimSpace(u.Path)
+	isBareOrigin := cleanPath == "" || cleanPath == "/"
+	email := strings.TrimSpace(acc.Email)
+
+	if isBareOrigin {
+		// RFC 6764 standard discovery first (many servers like contacts.qiye.163.com return 405 on PROPFIND /)
+		add(origin + "/.well-known/carddav")
+		add(origin + "/")
+		add(origin + "/carddav/")
+		add(origin + "/card/")
+		add(origin + "/dav/")
+		add(origin + "/principals/")
+		if email != "" {
+			esc := url.PathEscape(email)
+			add(origin + "/principals/users/" + esc + "/")
+			add(origin + "/addressbooks/" + esc + "/")
+			add(origin + "/dav/" + esc + "/")
+			add(origin + "/carddav/" + esc + "/")
+		}
+	} else {
+		// User supplied a specific sub-path: try exact URL first, then RFC 6764 well-known fallback
+		add(s)
+		add(origin + "/.well-known/carddav")
+		add(origin + "/")
+	}
+
+	// NetEase Enterprise Mail has North China (contacts.qiye.163.com) and East China (contactshz.qiye.163.com) clusters
+	lowerHost := strings.ToLower(u.Hostname())
+	if lowerHost == "contacts.qiye.163.com" {
+		add("https://contactshz.qiye.163.com/.well-known/carddav")
+		add("https://contactshz.qiye.163.com/")
+		add("https://contactshz.qiye.163.com/carddav/")
+	} else if lowerHost == "contactshz.qiye.163.com" {
+		add("https://contacts.qiye.163.com/.well-known/carddav")
+		add("https://contacts.qiye.163.com/")
+		add("https://contacts.qiye.163.com/carddav/")
+	}
+
+	return out
+}
+
 func defaultCardDAVCandidates(acc *db.Account) []string {
 	var out []string
 	seen := make(map[string]struct{})
@@ -372,33 +443,36 @@ func defaultCardDAVCandidates(acc *db.Account) []string {
 
 	switch acc.Provider {
 	case "qq":
-		add("https://dav.qq.com/")
 		add("https://dav.qq.com/.well-known/carddav")
+		add("https://dav.qq.com/card/")
+		add("https://dav.qq.com/")
 	case "163":
+		add("https://carddav.163.com/.well-known/carddav")
 		add("https://carddav.163.com/")
+		add("https://dav.163.com/.well-known/carddav")
 		add("https://dav.163.com/")
 	case "qiye163":
 		if strings.Contains(imapHost, "hz.qiye.163.com") {
-			add("https://contactshz.qiye.163.com/")
-			add("https://contactshz.qiye.163.com/.well-known/carddav")
-			add("https://contacts.qiye.163.com/")
+			for _, u := range expandExplicitCardDAVCandidates("https://contactshz.qiye.163.com/", acc) {
+				add(u)
+			}
 		} else {
-			add("https://contacts.qiye.163.com/")
-			add("https://contacts.qiye.163.com/.well-known/carddav")
-			add("https://contactshz.qiye.163.com/")
+			for _, u := range expandExplicitCardDAVCandidates("https://contacts.qiye.163.com/", acc) {
+				add(u)
+			}
 		}
 	}
 
 	// Also auto-detect NetEase Enterprise Mail when added under the "custom" provider
 	if strings.Contains(imapHost, "qiye.163.com") {
 		if strings.Contains(imapHost, "hz.qiye.163.com") {
-			add("https://contactshz.qiye.163.com/")
-			add("https://contactshz.qiye.163.com/.well-known/carddav")
-			add("https://contacts.qiye.163.com/")
+			for _, u := range expandExplicitCardDAVCandidates("https://contactshz.qiye.163.com/", acc) {
+				add(u)
+			}
 		} else {
-			add("https://contacts.qiye.163.com/")
-			add("https://contacts.qiye.163.com/.well-known/carddav")
-			add("https://contactshz.qiye.163.com/")
+			for _, u := range expandExplicitCardDAVCandidates("https://contacts.qiye.163.com/", acc) {
+				add(u)
+			}
 		}
 	}
 
@@ -406,7 +480,9 @@ func defaultCardDAVCandidates(acc *db.Account) []string {
 		add("https://" + imapHost + "/.well-known/carddav")
 		if strings.HasPrefix(imapHost, "imap.") {
 			base := strings.TrimPrefix(imapHost, "imap.")
+			add("https://dav." + base + "/.well-known/carddav")
 			add("https://dav." + base + "/")
+			add("https://carddav." + base + "/.well-known/carddav")
 			add("https://carddav." + base + "/")
 			add("https://mail." + base + "/.well-known/carddav")
 		}
@@ -414,13 +490,29 @@ func defaultCardDAVCandidates(acc *db.Account) []string {
 
 	if parts := strings.Split(strings.ToLower(strings.TrimSpace(acc.Email)), "@"); len(parts) == 2 && parts[1] != "" {
 		dom := parts[1]
+		add("https://dav." + dom + "/.well-known/carddav")
 		add("https://dav." + dom + "/")
+		add("https://carddav." + dom + "/.well-known/carddav")
 		add("https://carddav." + dom + "/")
 		add("https://mail." + dom + "/.well-known/carddav")
 		add("https://" + dom + "/.well-known/carddav")
 	}
 
 	return out
+}
+
+func sameRootDomain(hostA, hostB string) bool {
+	a := strings.ToLower(strings.TrimSpace(hostA))
+	b := strings.ToLower(strings.TrimSpace(hostB))
+	if a == b {
+		return true
+	}
+	pa := strings.Split(a, ".")
+	pb := strings.Split(b, ".")
+	if len(pa) >= 2 && len(pb) >= 2 {
+		return pa[len(pa)-1] == pb[len(pb)-1] && pa[len(pa)-2] == pb[len(pb)-2]
+	}
+	return false
 }
 
 func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account, candidates []string) ([]remoteContactRecord, string, error) {
@@ -443,36 +535,69 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
 		password = pass
 	}
 
-	doDAV := func(method, targetURL, depth, xmlBody string) (int, []byte, string, error) {
-		var bodyReader io.Reader
-		if xmlBody != "" {
-			bodyReader = strings.NewReader(xmlBody)
-		}
-		req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
-		if err != nil {
-			return 0, nil, targetURL, err
-		}
-		if depth != "" {
-			req.Header.Set("Depth", depth)
-		}
-		if xmlBody != "" {
-			req.Header.Set("Content-Type", "application/xml; charset=utf-8")
-		}
-		if bearer != "" {
-			req.Header.Set("Authorization", "Bearer "+bearer)
-		} else {
-			req.SetBasicAuth(acc.Username, password)
-		}
-		req.Header.Set("User-Agent", "WebMail-CardDAV/1.0")
+	// Build a shallow copy of the HTTP client that disables automatic redirect rewriting,
+	// because Go's default http.Client converts PROPFIND -> GET on HTTP 301/302 (breaking RFC 6764 .well-known redirects).
+	baseClient := s.contactsClient()
+	davClient := *baseClient
+	davClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 
-		resp, err := s.contactsClient().Do(req)
-		if err != nil {
-			return 0, nil, targetURL, err
+	doDAV := func(method, targetURL, depth, xmlBody string) (int, []byte, string, error) {
+		curURL := targetURL
+		origParsed, _ := url.Parse(targetURL)
+
+		for hop := 0; hop < 6; hop++ {
+			var bodyReader io.Reader
+			if xmlBody != "" {
+				bodyReader = strings.NewReader(xmlBody)
+			}
+			req, err := http.NewRequestWithContext(ctx, method, curURL, bodyReader)
+			if err != nil {
+				return 0, nil, curURL, err
+			}
+			if depth != "" {
+				req.Header.Set("Depth", depth)
+			}
+			if xmlBody != "" {
+				req.Header.Set("Content-Type", "application/xml; charset=utf-8")
+			}
+			req.Header.Set("Accept", "application/xml, text/xml, */*;q=0.1")
+			req.Header.Set("User-Agent", "WebMail-CardDAV/1.0")
+
+			// Preserve auth across same-host or same-root-domain redirects
+			if origParsed == nil || req.URL == nil || sameRootDomain(origParsed.Hostname(), req.URL.Hostname()) {
+				if bearer != "" {
+					req.Header.Set("Authorization", "Bearer "+bearer)
+				} else {
+					req.SetBasicAuth(acc.Username, password)
+				}
+			}
+
+			resp, err := davClient.Do(req)
+			if err != nil {
+				return 0, nil, curURL, err
+			}
+			data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+			_ = resp.Body.Close()
+
+			if resp.StatusCode == http.StatusMovedPermanently ||
+				resp.StatusCode == http.StatusFound ||
+				resp.StatusCode == http.StatusSeeOther ||
+				resp.StatusCode == http.StatusTemporaryRedirect ||
+				resp.StatusCode == http.StatusPermanentRedirect {
+				loc := strings.TrimSpace(resp.Header.Get("Location"))
+				if loc != "" {
+					nextURL := resolveDAVHref(curURL, loc)
+					if nextURL != curURL {
+						curURL = nextURL
+						continue
+					}
+				}
+			}
+			return resp.StatusCode, data, curURL, nil
 		}
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-		finalURL := resp.Request.URL.String()
-		_ = resp.Body.Close()
-		return resp.StatusCode, data, finalURL, nil
+		return 0, nil, curURL, fmt.Errorf("CardDAV 重定向次数过多 (%s)", curURL)
 	}
 
 	const propfindPrincipal = `<?xml version="1.0" encoding="utf-8"?>
@@ -508,9 +633,11 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
 </C:addressbook-query>`
 
 	var lastErr error
+	var triedLog []string
 	for _, startURL := range candidates {
 		status, data, baseURL, err := doDAV("PROPFIND", startURL, "0", propfindPrincipal)
 		if err != nil {
+			triedLog = append(triedLog, fmt.Sprintf("%s -> err:%v", startURL, err))
 			lastErr = err
 			continue
 		}
@@ -518,7 +645,8 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
 			return nil, startURL, fmt.Errorf("CardDAV 认证失败（HTTP %d，%s）。请确认邮箱已开启 CardDAV 服务或检查账号密码/授权码", status, startURL)
 		}
 		if status != http.StatusMultiStatus && status != http.StatusOK {
-			lastErr = fmt.Errorf("HTTP %d (%s)", status, startURL)
+			triedLog = append(triedLog, fmt.Sprintf("%s -> HTTP %d", baseURL, status))
+			lastErr = fmt.Errorf("HTTP %d (%s)", status, baseURL)
 			continue
 		}
 
@@ -629,8 +757,11 @@ func (s *ClientService) syncCardDAVContacts(ctx context.Context, acc *db.Account
 		return records, baseURL, nil
 	}
 
+	if len(triedLog) > 0 {
+		applog.Warn("contacts", fmt.Sprintf("CardDAV 自动发现诊断 (%s)", acc.Email), strings.Join(triedLog, " | "))
+	}
 	if lastErr != nil {
-		return nil, "", fmt.Errorf("未检测到可用的 CardDAV 通讯录服务（%v）。如该邮箱支持 CardDAV，可在「账号管理 → 二次设置」手动填写 CardDAV 地址；也可在通讯录中点击「从历史邮件提取」", lastErr)
+		return nil, "", fmt.Errorf("未检测到可用的 CardDAV 通讯录服务（%v）。如该邮箱支持 CardDAV，可在「账号管理 → 二次设置」手动填写完整 CardDAV 地址；也可在通讯录中点击「从邮件提取」", lastErr)
 	}
 	return nil, "", errors.New("未检测到可用的 CardDAV 通讯录服务")
 }

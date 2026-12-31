@@ -221,3 +221,88 @@ END:VCARD</C:address-data>
 		t.Fatalf("unexpected CardDAV contact: %+v", c)
 	}
 }
+
+func TestCardDAVWellKnown301PreservesPropfind(t *testing.T) {
+	// Simulates NetEase Enterprise Mail (contacts.qiye.163.com) where:
+	// - PROPFIND / returns HTTP 405 Method Not Allowed
+	// - PROPFIND /.well-known/carddav returns HTTP 301 -> /dav/
+	// - /dav/ requires PROPFIND (NOT GET!) + Basic Auth preserved across the 301 redirect.
+	davSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		case "/.well-known/carddav":
+			w.Header().Set("Location", "/dav/")
+			w.WriteHeader(http.StatusMovedPermanently)
+		case "/dav/":
+			if r.Method != "PROPFIND" {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			user, pass, ok := r.BasicAuth()
+			if !ok || user != "user@ieslab.cn" || pass != "auth123" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/dav/book/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>企业通讯录</D:displayname>
+        <D:resourcetype><D:collection/><C:addressbook/></D:resourcetype>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		case "/dav/book/":
+			if r.Method != "REPORT" {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/dav/book/1.vcf</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:address-data>BEGIN:VCARD
+VERSION:3.0
+FN:赵强
+EMAIL:zhaoqiang@ieslab.cn
+END:VCARD</C:address-data>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer davSrv.Close()
+
+	srv := newTestServer(t)
+	srv.Mail.ContactsHTTPClient = davSrv.Client()
+	passEnc, _ := srv.Vault.Encrypt("auth123")
+	acc := &db.Account{
+		ID: uuid.NewString(), Provider: "qiye163", DisplayName: "企业邮", Email: "user@ieslab.cn",
+		Color: "#C8161D", AuthMethod: "password", IMAPHost: "imap.qiye.163.com", IMAPPort: 993, IMAPSecurity: "tls",
+		SMTPHost: "smtp.qiye.163.com", SMTPPort: 465, SMTPSecurity: "tls", Username: "user@ieslab.cn",
+		PasswordEnc: passEnc, CardDAVURL: davSrv.URL, SyncEnabled: true, CreatedAt: time.Now().UTC(),
+	}
+	if err := srv.Store.CreateAccount(acc); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	res := srv.Mail.SyncRemoteContacts(t.Context(), acc)
+	if !res.OK || res.Added != 1 {
+		t.Fatalf("expected 301-redirected PROPFIND CardDAV sync to succeed, got %+v", res)
+	}
+}
