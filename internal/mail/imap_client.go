@@ -339,6 +339,16 @@ func (s *ClientService) SyncAccount(ctx context.Context, acc *db.Account, onProg
 	}
 	defer safeCloseIMAP(c)
 
+	// Immediately clear any stale error banner once IMAP login succeeds so a recovering account
+	// does not continue displaying a red error badge while backfilling messages.
+	if acc.LastError != "" {
+		_ = s.Store.UpdateAccountSyncStatus(acc.ID, nil, "")
+		acc.LastError = ""
+		if onProgress != nil {
+			onProgress(0)
+		}
+	}
+
 	// 1. Discover & upsert folders using standard RFC 3501 LIST "" "*"
 	// (Note: Exchange Online / Outlook rejects RFC 5819 LIST-STATUS RETURN options with BAD Command Argument Error. 12)
 	mailboxes, err := c.List("", "*", nil).Collect()

@@ -12,7 +12,11 @@ import (
 	"webmail/internal/applog"
 )
 
-const rateLimitRetryDelay = 15 * time.Minute
+const (
+	rateLimitRetryDelay        = 15 * time.Minute
+	outlookWarmupRetryDelay    = 45 * time.Second
+	outlookWarmupWindow        = 10 * time.Minute
+)
 
 // Event is pushed to connected web clients over SSE (/api/events).
 type Event struct {
@@ -28,9 +32,10 @@ type Syncer struct {
 	Client          *ClientService
 	DefaultInterval time.Duration
 
-	mu            sync.Mutex
-	inFlight      map[string]bool
-	cooldownUntil map[string]time.Time
+	mu             sync.Mutex
+	inFlight       map[string]bool
+	cooldownUntil  map[string]time.Time
+	warmupPending  map[string]bool
 
 	subMu       sync.RWMutex
 	subscribers map[chan Event]struct{}
@@ -47,6 +52,7 @@ func NewSyncer(client *ClientService, defaultInterval time.Duration) *Syncer {
 		DefaultInterval: defaultInterval,
 		inFlight:        make(map[string]bool),
 		cooldownUntil:   make(map[string]time.Time),
+		warmupPending:   make(map[string]bool),
 		subscribers:     make(map[chan Event]struct{}),
 		stopCh:          make(chan struct{}),
 	}
@@ -186,6 +192,34 @@ func (sy *Syncer) scheduleRateLimitRetry(accountID, email string, delay time.Dur
 	}()
 }
 
+func (sy *Syncer) scheduleOutlookWarmupRetry(accountID, email string, delay time.Duration) {
+	sy.mu.Lock()
+	if sy.warmupPending[accountID] {
+		sy.mu.Unlock()
+		return
+	}
+	sy.warmupPending[accountID] = true
+	sy.mu.Unlock()
+
+	applog.Info("sync",
+		fmt.Sprintf("微软新授权权限正在云端生效 (%s)，%s 后自动重试同步", email, delay),
+		"Microsoft Exchange IMAP4 首次 OAuth 授权生效通常需 1～3 分钟")
+
+	go func() {
+		defer func() {
+			sy.mu.Lock()
+			delete(sy.warmupPending, accountID)
+			sy.mu.Unlock()
+		}()
+		select {
+		case <-time.After(delay):
+			sy.TriggerAccountSync(accountID)
+		case <-sy.stopCh:
+			return
+		}
+	}()
+}
+
 // TriggerAccountSync starts a background sync for an account if not already syncing.
 func (sy *Syncer) TriggerAccountSync(accountID string) bool {
 	sy.mu.Lock()
@@ -221,6 +255,16 @@ func (sy *Syncer) TriggerAccountSync(accountID string) bool {
 			if errors.Is(err, ErrRateLimited) || IsRateLimitError(err) {
 				sy.scheduleRateLimitRetry(acc.ID, acc.Email, rateLimitRetryDelay)
 				sy.Broadcast(Event{Type: "sync_complete", AccountID: acc.ID, NewCount: n})
+				return
+			}
+			// Brand-new Outlook OAuth consents often take 1-4 minutes to propagate to Exchange IMAP4.
+			// Schedule an automatic 45s retry instead of making the user wait or think setup broke.
+			if acc.Provider == "outlook" && acc.AuthMethod == "oauth2" && acc.LastSyncAt == nil &&
+				isTransientOutlookIMAPAuthErr(err) && time.Since(acc.CreatedAt) < outlookWarmupWindow {
+				hint := "微软新授权权限正在云端生效（通常需 1～3 分钟），系统将在 45 秒后自动重试同步"
+				_ = sy.Client.Store.UpdateAccountSyncStatus(acc.ID, nil, hint)
+				sy.scheduleOutlookWarmupRetry(acc.ID, acc.Email, outlookWarmupRetryDelay)
+				sy.Broadcast(Event{Type: "sync_error", AccountID: acc.ID, Message: hint})
 				return
 			}
 			applog.Error("sync", fmt.Sprintf("同步邮箱 %s 失败", acc.Email), err.Error())
