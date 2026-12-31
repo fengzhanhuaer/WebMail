@@ -25,6 +25,7 @@ import {
   Star,
   Sun,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { Account, ActiveSelection, Folder, UnifiedCounts } from '../types/mail';
 import { providerLabel } from '../lib/format';
@@ -35,6 +36,8 @@ interface SidebarProps {
   selection: ActiveSelection;
   darkMode: boolean;
   syncingAny: boolean;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
   onSelect: (sel: ActiveSelection) => void;
   onCompose: () => void;
   onSyncAll: () => void;
@@ -92,6 +95,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   selection,
   darkMode,
   syncingAny,
+  mobileOpen = false,
+  onCloseMobile,
   onSelect,
   onCompose,
   onSyncAll,
@@ -138,45 +143,75 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setDragOverId(null);
   };
 
-  return (
-    <aside
-      className="w-[252px] shrink-0 flex flex-col border-r select-none h-full"
-      style={{ background: 'var(--bg-sidebar)', borderColor: 'var(--border-subtle)' }}
-    >
-      {/* Brand + Sync Header */}
-      <div className="px-3.5 pt-3.5 pb-2.5 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <div
-            className="w-7 h-7 rounded-lg flex items-center justify-center text-white shadow-sm"
-            style={{ background: 'linear-gradient(135deg, #0ea5e9, #2563eb)' }}
-          >
-            <Mail size={15} />
-          </div>
-          <span className="font-bold text-[15px] tracking-tight">WebMail</span>
-        </div>
-        <button
-          type="button"
-          onClick={onSyncAll}
-          title="同步所有邮箱"
-          className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/10 dark:hover:bg-white/10"
-          style={{ color: 'var(--text-secondary)' }}
-        >
-          <RefreshCw size={15} className={syncingAny ? 'animate-spin text-blue-500' : ''} />
-        </button>
-      </div>
+  const closeThen = (fn: () => void) => () => {
+    onCloseMobile?.();
+    fn();
+  };
 
-      {/* Primary Compose Button */}
-      <div className="px-3 pb-3">
-        <button
-          type="button"
-          onClick={onCompose}
-          className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-sm font-semibold text-white shadow-sm transition-all cursor-pointer active:scale-[0.99]"
-          style={{ background: 'var(--accent)' }}
-        >
-          <PenSquare size={16} />
-          <span>写邮件</span>
-        </button>
-      </div>
+  return (
+    <>
+      {/* Mobile Drawer Backdrop */}
+      {mobileOpen && (
+        <div
+          onClick={onCloseMobile}
+          aria-hidden="true"
+          className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px] lg:hidden"
+        />
+      )}
+
+      <aside
+        className={`${
+          mobileOpen ? 'translate-x-0' : '-translate-x-full'
+        } lg:translate-x-0 fixed inset-y-0 left-0 z-50 w-[min(300px,85vw)] shadow-2xl lg:static lg:z-auto lg:w-[252px] lg:shadow-none shrink-0 flex flex-col border-r select-none h-full transition-transform duration-200 ease-out`}
+        style={{ background: 'var(--bg-sidebar)', borderColor: 'var(--border-subtle)' }}
+      >
+        {/* Brand + Sync Header */}
+        <div className="px-3.5 pt-3.5 pb-2.5 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-white shadow-sm"
+              style={{ background: 'linear-gradient(135deg, #0ea5e9, #2563eb)' }}
+            >
+              <Mail size={15} />
+            </div>
+            <span className="font-bold text-[15px] tracking-tight">WebMail</span>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onSyncAll}
+              title="同步所有邮箱"
+              className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/10 dark:hover:bg-white/10"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <RefreshCw size={15} className={syncingAny ? 'animate-spin text-blue-500' : ''} />
+            </button>
+            {onCloseMobile && (
+              <button
+                type="button"
+                onClick={onCloseMobile}
+                aria-label="关闭侧边栏"
+                className="lg:hidden p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/10 dark:hover:bg-white/10"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <X size={16} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Primary Compose Button */}
+        <div className="px-3 pb-3">
+          <button
+            type="button"
+            onClick={closeThen(onCompose)}
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-sm font-semibold text-white shadow-sm transition-all cursor-pointer active:scale-[0.99]"
+            style={{ background: 'var(--accent)' }}
+          >
+            <PenSquare size={16} />
+            <span>写邮件</span>
+          </button>
+        </div>
 
       {/* Scrollable Tree */}
       <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-4">
@@ -197,7 +232,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   key={item.view}
                   type="button"
-                  onClick={() => onSelect({ kind: 'unified', view: item.view, title: item.label })}
+                  onClick={() => {
+                    onCloseMobile?.();
+                    onSelect({ kind: 'unified', view: item.view, title: item.label });
+                  }}
                   className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors cursor-pointer"
                   style={{
                     background: isActive ? 'var(--bg-selected)' : 'transparent',
@@ -373,9 +411,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           )}
                           <button
                             type="button"
-                            onClick={() => onManageAccount(acc)}
+                            onClick={closeThen(() => onManageAccount(acc))}
                             title="账号设置、授权与存储容量"
-                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer transition-opacity"
+                            className="opacity-85 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer transition-opacity"
                             style={{ color: 'var(--text-secondary)' }}
                           >
                             <SlidersHorizontal size={12} />
@@ -384,16 +422,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             type="button"
                             onClick={() => onSyncAccount(acc.id)}
                             title="同步此账号"
-                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer transition-opacity"
+                            className="opacity-85 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer transition-opacity"
                             style={{ color: 'var(--text-secondary)' }}
                           >
                             <RefreshCw size={12} className={acc.syncing ? 'animate-spin opacity-100 text-blue-500' : ''} />
                           </button>
                           <button
                             type="button"
-                            onClick={() => onDeleteAccount(acc)}
+                            onClick={closeThen(() => onDeleteAccount(acc))}
                             title="移除此账号"
-                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-red-500/15 text-red-500 cursor-pointer transition-opacity"
+                            className="opacity-85 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-red-500/15 text-red-500 cursor-pointer transition-opacity"
                           >
                             <Trash2 size={12} />
                           </button>
@@ -415,16 +453,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               <button
                                 key={folder.id}
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  onCloseMobile?.();
                                   onSelect({
                                     kind: 'folder',
                                     accountId: acc.id,
                                     folderId: folder.id,
                                     title: folder.displayName,
                                     accountEmail: acc.email,
-                                  })
-                                }
-                                className="w-full flex items-center gap-2 px-2 py-1 rounded-md text-[12.5px] transition-colors cursor-pointer"
+                                  });
+                                }}
+                                className="w-full flex items-center gap-2 px-2 py-1.5 lg:py-1 rounded-md text-[12.5px] transition-colors cursor-pointer"
                                 style={{
                                   background: isActive ? 'var(--bg-selected)' : 'transparent',
                                   color: isActive ? 'var(--accent)' : 'var(--text-secondary)',
@@ -462,7 +501,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       >
         <button
           type="button"
-          onClick={onOpenAddAccount}
+          onClick={closeThen(onOpenAddAccount)}
           className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
           style={{ color: 'var(--text-secondary)' }}
         >
@@ -472,7 +511,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex items-center gap-0.5">
           <button
             type="button"
-            onClick={onOpenContacts}
+            onClick={closeThen(onOpenContacts)}
             title="通讯录"
             className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
             style={{ color: 'var(--text-secondary)' }}
@@ -490,7 +529,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
           <button
             type="button"
-            onClick={onOpenLogs}
+            onClick={closeThen(onOpenLogs)}
             title="查看运行日志"
             className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
             style={{ color: 'var(--text-secondary)' }}
@@ -499,7 +538,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
           <button
             type="button"
-            onClick={onOpenSettings}
+            onClick={closeThen(onOpenSettings)}
             title="系统与 OAuth 设置"
             className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
             style={{ color: 'var(--text-secondary)' }}
@@ -508,7 +547,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
           <button
             type="button"
-            onClick={onLogout}
+            onClick={closeThen(onLogout)}
             title="锁定退出"
             className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-red-500/10 hover:text-red-500"
             style={{ color: 'var(--text-secondary)' }}
@@ -518,5 +557,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
     </aside>
+    </>
   );
 };

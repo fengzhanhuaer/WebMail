@@ -82,6 +82,7 @@ export default function App() {
   const [remoteImageRules, setRemoteImageRules] = useState<RemoteImageRule[]>([]);
   const [logsOpen, setLogsOpen] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState<Account | null>(null);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; kind: 'info' | 'err' } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -599,15 +600,18 @@ export default function App() {
   }
 
   const syncingAny = accounts.some((a) => a.syncing);
+  const hasMobileDetail = Boolean(selectedId || activeMessage || detailLoading);
 
   return (
-    <div className="h-screen w-screen flex overflow-hidden">
+    <div className="h-dvh w-screen flex overflow-hidden relative">
       <Sidebar
         accounts={accounts}
         unified={unified}
         selection={selection}
         darkMode={darkMode}
         syncingAny={syncingAny}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
         onSelect={(sel) => {
           setSelection(sel);
           setSelectedId(null);
@@ -636,46 +640,64 @@ export default function App() {
         onLogout={handleLogout}
       />
 
-      <MessageList
-        selection={selection}
-        messages={messages}
-        drafts={drafts}
-        total={totalMessages}
-        loading={listLoading}
-        selectedMessageId={selectedId}
-        searchQuery={searchQuery}
-        filter={filter}
-        searchInputRef={searchInputRef}
-        onSearchChange={setSearchQuery}
-        onFilterChange={setFilter}
-        onSelectMessage={handleSelectMessage}
-        onToggleStar={handleToggleStar}
-        onOpenDraft={handleOpenDraft}
-        onDeleteDraft={handleDeleteDraft}
-        onLoadMore={handleLoadMoreMessages}
-      />
+      <div className={`${hasMobileDetail ? 'hidden lg:flex' : 'flex'} w-full lg:w-[360px] shrink-0 h-full min-w-0`}>
+        <MessageList
+          selection={selection}
+          messages={messages}
+          drafts={drafts}
+          total={totalMessages}
+          loading={listLoading}
+          selectedMessageId={selectedId}
+          searchQuery={searchQuery}
+          filter={filter}
+          searchInputRef={searchInputRef}
+          syncingAny={syncingAny}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onMobileSyncAll={() => {
+            api.syncAll();
+            showToast('已开始同步全部邮箱…');
+          }}
+          onMobileCompose={() => {
+            setComposePrefill(null);
+            setComposeOpen(true);
+          }}
+          onSearchChange={setSearchQuery}
+          onFilterChange={setFilter}
+          onSelectMessage={handleSelectMessage}
+          onToggleStar={handleToggleStar}
+          onOpenDraft={handleOpenDraft}
+          onDeleteDraft={handleDeleteDraft}
+          onLoadMore={handleLoadMoreMessages}
+        />
+      </div>
 
-      <ReadingPane
-        message={activeMessage}
-        initialCachedRemoteImages={activeCachedImages}
-        loading={detailLoading}
-        accounts={accounts}
-        darkMode={darkMode}
-        contacts={contacts}
-        remoteImageRules={remoteImageRules}
-        onAddRemoteImageWhitelist={handleAddRemoteImageWhitelist}
-        onOpenRemoteImageSettings={() => openSettingsAt('remoteImages')}
-        onSaveSenderContact={handleSaveSenderContact}
-        onSaveBatchContacts={handleSaveBatchContacts}
-        onReply={handleReply}
-        onForward={handleForward}
-        onToggleSeen={handleToggleSeen}
-        onToggleStar={handleToggleStar}
-        onMove={handleMoveMessage}
-        onMarkJunk={handleMarkJunk}
-        onDelete={handleDeleteMessage}
-        onOpenAddAccount={() => setAddAccountOpen(true)}
-      />
+      <div className={`${hasMobileDetail ? 'flex' : 'hidden lg:flex'} flex-1 min-w-0 h-full`}>
+        <ReadingPane
+          message={activeMessage}
+          initialCachedRemoteImages={activeCachedImages}
+          loading={detailLoading}
+          accounts={accounts}
+          darkMode={darkMode}
+          contacts={contacts}
+          remoteImageRules={remoteImageRules}
+          onAddRemoteImageWhitelist={handleAddRemoteImageWhitelist}
+          onOpenRemoteImageSettings={() => openSettingsAt('remoteImages')}
+          onSaveSenderContact={handleSaveSenderContact}
+          onSaveBatchContacts={handleSaveBatchContacts}
+          onReply={handleReply}
+          onForward={handleForward}
+          onToggleSeen={handleToggleSeen}
+          onToggleStar={handleToggleStar}
+          onMove={handleMoveMessage}
+          onMarkJunk={handleMarkJunk}
+          onDelete={handleDeleteMessage}
+          onOpenAddAccount={() => setAddAccountOpen(true)}
+          onMobileBack={() => {
+            setSelectedId(null);
+            setActiveMessage(null);
+          }}
+        />
+      </div>
 
       <ComposeModal
         open={composeOpen}
@@ -745,7 +767,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-5 right-5 z-50 max-w-lg px-4 py-3 rounded-xl text-xs font-medium shadow-xl border flex items-start gap-3 ${
+          className={`fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-5 sm:right-5 z-50 sm:max-w-lg px-4 py-3 rounded-xl text-xs font-medium shadow-xl border flex items-start gap-3 ${
             toast.kind === 'err'
               ? 'bg-red-600 text-white border-red-500'
               : 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 border-black/10'

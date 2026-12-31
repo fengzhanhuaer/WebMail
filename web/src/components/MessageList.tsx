@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef } from 'react';
-import { FileEdit, Loader2, Paperclip, Search, Star, Trash2, X } from 'lucide-react';
+import { FileEdit, Loader2, Menu, Paperclip, PenSquare, RefreshCw, Search, Star, Trash2, X } from 'lucide-react';
 import type { ActiveSelection, Draft, MessageSummary } from '../types/mail';
 import { formatListDate, providerLabel } from '../lib/format';
 
@@ -20,6 +20,10 @@ interface MessageListProps {
   onOpenDraft: (draft: Draft) => void;
   onDeleteDraft: (id: string, e: React.MouseEvent) => void;
   onLoadMore: () => void;
+  syncingAny?: boolean;
+  onOpenMobileSidebar?: () => void;
+  onMobileSyncAll?: () => void;
+  onMobileCompose?: () => void;
 }
 
 const FILTERS: Array<{ id: 'all' | 'unread' | 'starred' | 'attachments'; label: string }> = [
@@ -46,6 +50,10 @@ export const MessageList: React.FC<MessageListProps> = ({
   onOpenDraft,
   onDeleteDraft,
   onLoadMore,
+  syncingAny = false,
+  onOpenMobileSidebar,
+  onMobileSyncAll,
+  onMobileCompose,
 }) => {
   const showDrafts = selection.kind === 'unified' && selection.view === 'unified:drafts';
   const showAccountBadge = selection.kind === 'unified';
@@ -101,23 +109,63 @@ export const MessageList: React.FC<MessageListProps> = ({
 
   return (
     <section
-      className="w-[360px] shrink-0 flex flex-col border-r h-full"
+      className="w-full flex flex-col lg:border-r h-full min-w-0"
       style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
     >
       {/* Folder Title & Search */}
       <div className="p-3 border-b space-y-2.5 shrink-0" style={{ borderColor: 'var(--border-subtle)' }}>
-        <div className="flex items-baseline justify-between gap-2">
-          <div className="min-w-0">
-            <h1 className="text-[15px] font-bold truncate">{selection.title}</h1>
-            {selection.kind === 'folder' && (
-              <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                {selection.accountEmail}
-              </p>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {onOpenMobileSidebar && (
+              <button
+                type="button"
+                onClick={onOpenMobileSidebar}
+                aria-label="打开文件夹与账号菜单"
+                className="lg:hidden p-1.5 -ml-1 rounded-lg cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 shrink-0"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                <Menu size={19} />
+              </button>
+            )}
+            <div className="min-w-0">
+              <h1 className="text-[15px] font-bold truncate">{selection.title}</h1>
+              {selection.kind === 'folder' && (
+                <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                  {selection.accountEmail}
+                </p>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              {total + (showDrafts ? drafts.length : 0)} 封
+            </span>
+            {onMobileSyncAll && (
+              <button
+                type="button"
+                onClick={onMobileSyncAll}
+                title="同步全部邮箱"
+                aria-label="同步全部邮箱"
+                className="lg:hidden p-1.5 rounded-lg cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <RefreshCw size={16} className={syncingAny ? 'animate-spin text-blue-500' : ''} />
+              </button>
+            )}
+            {onMobileCompose && (
+              <button
+                type="button"
+                onClick={onMobileCompose}
+                title="写邮件"
+                aria-label="写邮件"
+                className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
+                style={{ background: 'var(--accent)' }}
+              >
+                <PenSquare size={14} />
+                <span>写信</span>
+              </button>
             )}
           </div>
-          <span className="text-xs shrink-0" style={{ color: 'var(--text-muted)' }}>
-            {total + (showDrafts ? drafts.length : 0)} 封
-          </span>
         </div>
 
         {/* Full-text Search Box */}
@@ -154,7 +202,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         </div>
 
         {/* Quick Filter Chips */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {FILTERS.map((f) => {
             const active = filter === f.id;
             return (
@@ -247,7 +295,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                 <div
                   key={msg.id}
                   onClick={() => onSelectMessage(msg)}
-                  className="px-3 py-2.5 cursor-pointer transition-colors relative border-b"
+                  className="px-3.5 py-3 lg:px-3 lg:py-2.5 cursor-pointer transition-colors relative border-b"
                   style={{
                     background: isSelected ? 'var(--bg-selected)' : 'transparent',
                     borderColor: 'var(--border-subtle)',

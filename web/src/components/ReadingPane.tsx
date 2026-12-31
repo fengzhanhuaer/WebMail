@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronUp,
@@ -63,6 +64,7 @@ interface ReadingPaneProps {
   onMarkJunk: (msg: MessageDetail, isJunk: boolean) => void;
   onDelete: (msg: MessageDetail) => void;
   onOpenAddAccount: () => void;
+  onMobileBack?: () => void;
 }
 
 export const ReadingPane: React.FC<ReadingPaneProps> = ({
@@ -85,6 +87,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   onMarkJunk,
   onDelete,
   onOpenAddAccount,
+  onMobileBack,
 }) => {
   const [allowOnceForMessageId, setAllowOnceForMessageId] = useState<string>('');
   const [remoteMenuOpen, setRemoteMenuOpen] = useState(false);
@@ -338,15 +341,27 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 
   if (loading) {
     return (
-      <main className="flex-1 flex items-center justify-center" style={{ background: 'var(--bg-app)' }}>
-        <div className="text-sm" style={{ color: 'var(--text-muted)' }}>
+      <main className="flex-1 flex flex-col min-w-0 h-full" style={{ background: 'var(--bg-app)' }}>
+        {onMobileBack && (
+          <div
+            className="lg:hidden px-3 py-2.5 border-b flex items-center gap-2 shrink-0"
+            style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+          >
+            <button
+              type="button"
+              onClick={onMobileBack}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <ArrowLeft size={16} />
+              <span>返回列表</span>
+            </button>
+          </div>
+        )}
+        <div className="flex-1 flex items-center justify-center text-sm" style={{ color: 'var(--text-muted)' }}>
           正在读取邮件内容…
         </div>
-        <AttachmentPreviewModal
-        attachment={previewAttachment}
-        onClose={() => setPreviewAttachment(null)}
-      />
-    </main>
+      </main>
     );
   }
 
@@ -378,11 +393,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
             <span>添加第一个邮箱账号</span>
           </button>
         )}
-        <AttachmentPreviewModal
-        attachment={previewAttachment}
-        onClose={() => setPreviewAttachment(null)}
-      />
-    </main>
+      </main>
     );
   }
 
@@ -390,31 +401,45 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     <main className="flex-1 flex flex-col min-w-0 h-full" style={{ background: 'var(--bg-surface)' }}>
       {/* Thunderbird Action Toolbar */}
       <div
-        className="px-4 py-2.5 border-b flex items-center justify-between gap-2 flex-wrap shrink-0"
+        className="px-2.5 sm:px-4 py-2 sm:py-2.5 border-b flex items-center justify-between gap-1.5 sm:gap-2 shrink-0"
         style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-app)' }}
       >
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1 sm:gap-1.5 flex-nowrap sm:flex-wrap overflow-x-auto no-scrollbar min-w-0 flex-1">
+          {onMobileBack && (
+            <button
+              type="button"
+              onClick={onMobileBack}
+              aria-label="返回邮件列表"
+              className="lg:hidden inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold shrink-0 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+              style={{ color: 'var(--accent)' }}
+            >
+              <ArrowLeft size={16} />
+              <span>返回</span>
+            </button>
+          )}
           <ToolbarBtn icon={Reply} label="回复" onClick={() => onReply(message, false)} />
-          <ToolbarBtn icon={ReplyAll} label="全部回复" onClick={() => onReply(message, true)} />
-          <ToolbarBtn icon={Forward} label="转发" onClick={() => onForward(message)} />
+          <ToolbarBtn icon={ReplyAll} label="全部回复" compactOnMobile onClick={() => onReply(message, true)} />
+          <ToolbarBtn icon={Forward} label="转发" compactOnMobile onClick={() => onForward(message)} />
 
-          <div className="w-px h-5 mx-1" style={{ background: 'var(--border-strong)' }} />
+          <div className="w-px h-5 mx-0.5 sm:mx-1 shrink-0" style={{ background: 'var(--border-strong)' }} />
 
           <ToolbarBtn
             icon={message.isSeen ? Mail : MailOpen}
             label={message.isSeen ? '标为未读' : '标为已读'}
+            compactOnMobile
             onClick={() => onToggleSeen(message)}
           />
           <ToolbarBtn
             icon={Star}
             label={message.isFlagged ? '取消星标' : '加星标'}
+            compactOnMobile
             active={message.isFlagged}
             onClick={() => onToggleStar(message)}
           />
 
           {/* Move to Folder Dropdown */}
-          <div className="relative">
-            <ToolbarBtn icon={FolderInput} label="移动到" onClick={() => setMoveOpen((v) => !v)} />
+          <div className="relative shrink-0">
+            <ToolbarBtn icon={FolderInput} label="移动到" compactOnMobile onClick={() => setMoveOpen((v) => !v)} />
             {moveOpen && (
               <div
                 className="absolute left-0 top-full mt-1 w-48 rounded-xl border shadow-xl py-1 z-30"
@@ -445,13 +470,15 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 
           <ToolbarBtn
             icon={message.folderRole === 'junk' ? ShieldCheck : ShieldAlert}
-            label={message.folderRole === 'junk' ? '这不是垃圾邮件' : '这是垃圾邮件'}
+            label={message.folderRole === 'junk' ? '非垃圾' : '垃圾邮件'}
+            compactOnMobile
             onClick={() => onMarkJunk(message, message.folderRole !== 'junk')}
           />
 
           <ToolbarBtn
             icon={Trash2}
             label={message.folderRole === 'trash' ? '永久删除' : '删除'}
+            compactOnMobile
             danger
             onClick={() => onDelete(message)}
           />
@@ -461,19 +488,20 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
           <button
             type="button"
             onClick={() => setPlainMode((v) => !v)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+            title={plainMode ? '切换到 HTML 视图' : '切换到纯文本视图'}
+            className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-xs border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 shrink-0"
             style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
           >
             <Code size={13} />
-            <span>{plainMode ? 'HTML 视图' : '纯文本视图'}</span>
+            <span className="hidden sm:inline">{plainMode ? 'HTML 视图' : '纯文本视图'}</span>
           </button>
         )}
       </div>
 
       {/* Email Header Card */}
-      <div className="px-6 py-3.5 border-b shrink-0 space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-        <div className="flex items-start justify-between gap-4">
-          <h1 className="text-[17px] font-bold leading-snug break-words">{message.subject || '(无主题)'}</h1>
+      <div className="px-3.5 sm:px-6 py-3 sm:py-3.5 border-b shrink-0 space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div className="flex items-start justify-between gap-2 sm:gap-4">
+          <h1 className="text-[15.5px] sm:text-[17px] font-bold leading-snug break-words">{message.subject || '(无主题)'}</h1>
           <span
             className="text-[11px] px-2 py-0.5 rounded-full font-semibold shrink-0"
             style={{ background: `${message.accountColor}1E`, color: message.accountColor }}
@@ -933,7 +961,7 @@ const RecipientRow: React.FC<RecipientRowProps> = ({
                 type="button"
                 onClick={() => onCopyEmail(email)}
                 title={email ? `点击复制邮箱：${email}` : rawName}
-                className="inline-flex items-center gap-1 cursor-pointer hover:underline truncate max-w-[260px]"
+                className="inline-flex items-center gap-1 cursor-pointer hover:underline truncate max-w-[200px] sm:max-w-[260px]"
               >
                 {hasDistinctName ? (
                   <>
@@ -1007,19 +1035,22 @@ interface ToolbarBtnProps {
   label: string;
   active?: boolean;
   danger?: boolean;
+  compactOnMobile?: boolean;
   onClick: () => void;
 }
 
-const ToolbarBtn: React.FC<ToolbarBtnProps> = ({ icon: Icon, label, active, danger, onClick }) => (
+const ToolbarBtn: React.FC<ToolbarBtnProps> = ({ icon: Icon, label, active, danger, compactOnMobile, onClick }) => (
   <button
     type="button"
+    title={label}
+    aria-label={label}
     onClick={onClick}
-    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+    className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
       danger ? 'hover:bg-red-500/10 hover:text-red-500' : 'hover:bg-black/5 dark:hover:bg-white/5'
     }`}
     style={{ color: active ? '#f59e0b' : danger ? undefined : 'var(--text-primary)' }}
   >
-    <Icon size={14} className={active ? 'fill-amber-400 text-amber-400' : ''} />
-    <span>{label}</span>
+    <Icon size={15} className={active ? 'fill-amber-400 text-amber-400' : ''} />
+    <span className={compactOnMobile ? 'hidden sm:inline' : ''}>{label}</span>
   </button>
 );

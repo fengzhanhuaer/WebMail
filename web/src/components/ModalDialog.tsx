@@ -83,22 +83,22 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
       aria-labelledby={titleId}
       className={`tw-dialog ${widthClass}`}
     >
-      <div className="flex flex-col max-h-[90vh]">
+      <div className="flex flex-col max-h-[92dvh] sm:max-h-[90vh]">
         <div
-          className="flex items-center justify-between px-5 py-3.5 border-b shrink-0"
+          className="flex items-center justify-between gap-2 px-3.5 sm:px-5 py-3 sm:py-3.5 border-b shrink-0"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <div>
-            <h2 id={titleId} className="text-base font-semibold leading-snug">
+          <div className="min-w-0">
+            <h2 id={titleId} className="text-sm sm:text-base font-semibold leading-snug truncate">
               {title}
             </h2>
             {subtitle && (
-              <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              <p className="text-[11.5px] sm:text-xs mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
                 {subtitle}
               </p>
             )}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             {headerExtra}
             <button
               type="button"
