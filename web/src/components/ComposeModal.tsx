@@ -1,14 +1,29 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Bold,
   BookUser,
+  Image as ImageIcon,
+  IndentDecrease,
+  IndentIncrease,
   Italic,
   Link2,
   List,
+  ListOrdered,
+  Maximize2,
+  Minimize2,
+  Palette,
   Paperclip,
+  Quote,
+  Redo2,
+  RemoveFormatting,
   Save,
   Send,
+  Strikethrough,
   Underline,
+  Undo2,
   X,
 } from 'lucide-react';
 import type { Account, ComposePrefill, Contact } from '../types/mail';
@@ -26,6 +41,43 @@ interface ComposeModalProps {
   onDraftSaved: () => void;
   onContactsRefresh?: () => void;
 }
+
+const TEXT_COLORS = [
+  { label: '默认黑色', value: '#0f172a' },
+  { label: '深灰', value: '#475569' },
+  { label: '红色', value: '#dc2626' },
+  { label: '橙色', value: '#ea580c' },
+  { label: '绿色', value: '#16a34a' },
+  { label: '蓝色', value: '#0b6ef3' },
+  { label: '紫色', value: '#7c3aed' },
+  { label: '玫红', value: '#db2777' },
+];
+
+const TAB_SPACES = '\u00a0\u00a0\u00a0\u00a0';
+
+interface ActiveFormats {
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strikeThrough: boolean;
+  insertUnorderedList: boolean;
+  insertOrderedList: boolean;
+  justifyLeft: boolean;
+  justifyCenter: boolean;
+  justifyRight: boolean;
+}
+
+const EMPTY_FORMATS: ActiveFormats = {
+  bold: false,
+  italic: false,
+  underline: false,
+  strikeThrough: false,
+  insertUnorderedList: false,
+  insertOrderedList: false,
+  justifyLeft: false,
+  justifyCenter: false,
+  justifyRight: false,
+};
 
 export const ComposeModal: React.FC<ComposeModalProps> = ({
   open,
@@ -50,14 +102,25 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   const [sending, setSending] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const [error, setError] = useState('');
+  const [maximized, setMaximized] = useState(false);
+  const [colorMenuOpen, setColorMenuOpen] = useState(false);
+  const [fontSizeVal, setFontSizeVal] = useState('3');
+  const [formats, setFormats] = useState<ActiveFormats>(EMPTY_FORMATS);
+  const [dragOver, setDragOver] = useState(false);
 
   const editorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const inlineImageInputRef = useRef<HTMLInputElement>(null);
+  const colorMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setError('');
     setFiles([]);
+    setColorMenuOpen(false);
+    setDragOver(false);
+    setFormats(EMPTY_FORMATS);
+    setFontSizeVal('3');
     setAccountId(prefill?.accountId || accounts[0]?.id || '');
     setTo(prefill?.to || '');
     setCc(prefill?.cc || '');
@@ -68,17 +131,208 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     setInReplyTo(prefill?.inReplyTo || '');
     setReferencesHeader(prefill?.referencesHeader || '');
 
-    // Set editor HTML cleanly on open
+    // Set editor HTML cleanly on open; when replying/forwarding, put caret at the top ready to type
     requestAnimationFrame(() => {
-      if (editorRef.current) {
-        editorRef.current.innerHTML = prefill?.bodyHtml || '';
+      const ed = editorRef.current;
+      if (!ed) return;
+      ed.innerHTML = prefill?.bodyHtml || '';
+      if (prefill?.inReplyTo || prefill?.to) {
+        ed.focus();
+        const sel = window.getSelection();
+        if (sel) {
+          const range = document.createRange();
+          range.setStart(ed, 0);
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
       }
     });
   }, [open, prefill, accounts]);
 
+  // Close color palette dropdown on outside click
+  useEffect(() => {
+    if (!colorMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (colorMenuRef.current && !colorMenuRef.current.contains(e.target as Node)) {
+        setColorMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [colorMenuOpen]);
+
+  const syncToolbarFormats = useCallback(() => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !ed.contains(sel.anchorNode)) return;
+    try {
+      setFormats({
+        bold: document.queryCommandState('bold'),
+        italic: document.queryCommandState('italic'),
+        underline: document.queryCommandState('underline'),
+        strikeThrough: document.queryCommandState('strikeThrough'),
+        insertUnorderedList: document.queryCommandState('insertUnorderedList'),
+        insertOrderedList: document.queryCommandState('insertOrderedList'),
+        justifyLeft: document.queryCommandState('justifyLeft'),
+        justifyCenter: document.queryCommandState('justifyCenter'),
+        justifyRight: document.queryCommandState('justifyRight'),
+      });
+    } catch {
+      // ignore unsupported queryCommandState
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    document.addEventListener('selectionchange', syncToolbarFormats);
+    return () => document.removeEventListener('selectionchange', syncToolbarFormats);
+  }, [open, syncToolbarFormats]);
+
   const execCmd = (cmd: string, value?: string) => {
     editorRef.current?.focus();
     document.execCommand(cmd, false, value);
+    syncToolbarFormats();
+  };
+
+  const isSelectionInsideTag = (tagNames: string[]): boolean => {
+    const ed = editorRef.current;
+    const sel = window.getSelection();
+    if (!ed || !sel || sel.rangeCount === 0) return false;
+    let node: Node | null = sel.anchorNode;
+    while (node && node !== ed) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const tag = (node as HTMLElement).tagName.toUpperCase();
+        if (tagNames.includes(tag)) return true;
+      }
+      node = node.parentNode;
+    }
+    return false;
+  };
+
+  const handleEditorIndent = (outdent: boolean) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    ed.focus();
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+
+    const range = sel.getRangeAt(0);
+    const inList = isSelectionInsideTag(['LI', 'UL', 'OL']);
+    const inIndentedBlock = isSelectionInsideTag(['BLOCKQUOTE']);
+
+    // Inside a list or when selecting a range of text: use block indent/outdent
+    if (inList || !range.collapsed) {
+      document.execCommand(outdent ? 'outdent' : 'indent');
+      syncToolbarFormats();
+      return;
+    }
+
+    if (!outdent) {
+      // Insert 4 non-breaking spaces using insertText so native Ctrl+Z Undo works smoothly
+      if (!document.execCommand('insertText', false, TAB_SPACES)) {
+        const textNode = document.createTextNode(TAB_SPACES);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      syncToolbarFormats();
+      return;
+    }
+
+    // Shift+Tab on collapsed cursor: delete up to 4 preceding spaces/nbsp, else outdent block
+    if (range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset > 0) {
+      const textNode = range.startContainer as Text;
+      const before = textNode.data.slice(0, range.startOffset);
+      const match = before.match(/[ \u00a0\t]{1,4}$/);
+      if (match) {
+        const removeLen = match[0].length;
+        const delRange = document.createRange();
+        delRange.setStart(textNode, range.startOffset - removeLen);
+        delRange.setEnd(textNode, range.startOffset);
+        sel.removeAllRanges();
+        sel.addRange(delRange);
+        if (!document.execCommand('delete')) {
+          textNode.deleteData(range.startOffset - removeLen, removeLen);
+        }
+        syncToolbarFormats();
+        return;
+      }
+    }
+    if (inIndentedBlock) {
+      document.execCommand('outdent');
+      syncToolbarFormats();
+    } else {
+      document.execCommand('outdent');
+      syncToolbarFormats();
+    }
+  };
+
+  const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // Tab / Shift+Tab indents or outdents instead of jumping focus to the "Save Draft" button!
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      handleEditorIndent(e.shiftKey);
+      return;
+    }
+
+    // Ctrl+Enter / Cmd+Enter sends the email
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      submitSend();
+      return;
+    }
+
+    // Ctrl+S / Cmd+S saves draft
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      handleSaveDraft();
+      return;
+    }
+  };
+
+  const insertImageFileInline = (file: File) => {
+    if (!file.type.startsWith('image/')) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setError('内嵌图片单张不能超过 10 MB，请改为添加附件');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      editorRef.current?.focus();
+      document.execCommand(
+        'insertHTML',
+        false,
+        `<img src="${dataUrl}" alt="${file.name.replace(/"/g, '')}" style="max-width:100%;height:auto;" />`
+      );
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleEditorPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imageItems = items.filter((item) => item.type.startsWith('image/'));
+    if (imageItems.length > 0) {
+      e.preventDefault();
+      for (const item of imageItems) {
+        const f = item.getAsFile();
+        if (f) insertImageFileInline(f);
+      }
+    }
+  };
+
+  const handleDropFiles = (e: React.DragEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    const dropped = Array.from(e.dataTransfer?.files || []);
+    if (dropped.length === 0) return;
+    setFiles((prev) => [...prev, ...dropped]);
   };
 
   const handleInsertLink = () => {
@@ -86,6 +340,10 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     if (url && /^https?:\/\//i.test(url.trim())) {
       execCmd('createLink', url.trim());
     }
+  };
+
+  const handleInsertBlockquote = () => {
+    execCmd('formatBlock', 'blockquote');
   };
 
   const handleAddFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -96,7 +354,16 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     e.target.value = '';
   };
 
+  const handleInlineImagePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files || []);
+    for (const f of picked) {
+      insertImageFileInline(f);
+    }
+    e.target.value = '';
+  };
+
   const handleSaveDraft = async () => {
+    if (savingDraft) return;
     if (!accountId) {
       setError('请先添加并选择发件账号');
       return;
@@ -133,8 +400,8 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     }
   };
 
-  const handleSend = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitSend = async () => {
+    if (sending) return;
     setError('');
     if (!accountId) {
       setError('请先添加发件邮箱账号');
@@ -174,14 +441,54 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     }
   };
 
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitSend();
+  };
+
+  const handleFormKeyDown = (e: React.KeyboardEvent<HTMLFormElement>) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      handleSaveDraft();
+    } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      submitSend();
+    }
+  };
+
   return (
     <ModalDialog
       open={open}
       onClose={onClose}
       title={prefill?.inReplyTo ? '回复邮件' : '撰写新邮件'}
-      widthClass="w-[min(780px,95vw)]"
+      widthClass={maximized ? 'w-[min(1180px,96vw)]' : 'w-[min(860px,95vw)]'}
+      preventBackdropClose
+      headerExtra={
+        <button
+          type="button"
+          onClick={() => setMaximized((v) => !v)}
+          title={maximized ? '还原窗口大小' : '放大编辑窗口'}
+          aria-label={maximized ? '还原窗口大小' : '放大编辑窗口'}
+          className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/10 dark:hover:bg-white/10"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          {maximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+        </button>
+      }
     >
-      <form onSubmit={handleSend} className="flex flex-col">
+      <form
+        onSubmit={handleFormSubmit}
+        onKeyDown={handleFormKeyDown}
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!dragOver) setDragOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setDragOver(false);
+        }}
+        onDrop={handleDropFiles}
+        className="flex flex-col relative"
+      >
         <div className="px-5 py-3 space-y-2.5 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
           {/* From Account */}
           <div className="flex items-center gap-3">
@@ -259,7 +566,14 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               type="text"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
-              placeholder="邮件主题"
+              onKeyDown={(e) => {
+                // Pressing Enter in Subject moves smoothly into the email body instead of accidentally sending
+                if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+                  e.preventDefault();
+                  editorRef.current?.focus();
+                }
+              }}
+              placeholder="邮件主题（按回车进入正文）"
               className="flex-1 text-sm py-1.5 px-2.5 rounded-lg border outline-none focus:ring-2 focus:ring-blue-500/35"
               style={{
                 background: 'var(--bg-app)',
@@ -272,15 +586,116 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
 
         {/* Rich Text Toolbar */}
         <div
-          className="px-5 py-2 border-b flex items-center gap-1"
+          className="px-5 py-1.5 border-b flex items-center gap-0.5 flex-wrap"
           style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-app)' }}
         >
-          <FmtBtn icon={Bold} title="加粗" onClick={() => execCmd('bold')} />
-          <FmtBtn icon={Italic} title="斜体" onClick={() => execCmd('italic')} />
-          <FmtBtn icon={Underline} title="下划线" onClick={() => execCmd('underline')} />
-          <FmtBtn icon={List} title="无序列表" onClick={() => execCmd('insertUnorderedList')} />
+          <FmtBtn icon={Undo2} title="撤销 (Ctrl+Z)" onClick={() => execCmd('undo')} />
+          <FmtBtn icon={Redo2} title="重做 (Ctrl+Y)" onClick={() => execCmd('redo')} />
+
+          <div className="w-px h-4 mx-1" style={{ background: 'var(--border-strong)' }} />
+
+          <select
+            aria-label="字号"
+            title="字号"
+            value={fontSizeVal}
+            onChange={(e) => {
+              const v = e.target.value;
+              setFontSizeVal(v);
+              execCmd('fontSize', v);
+            }}
+            className="text-xs px-1.5 py-1 rounded-md border outline-none cursor-pointer mr-1"
+            style={{
+              background: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <option value="2">小号</option>
+            <option value="3">正常</option>
+            <option value="4">大号</option>
+            <option value="5">特大</option>
+          </select>
+
+          <FmtBtn icon={Bold} title="加粗 (Ctrl+B)" active={formats.bold} onClick={() => execCmd('bold')} />
+          <FmtBtn icon={Italic} title="斜体 (Ctrl+I)" active={formats.italic} onClick={() => execCmd('italic')} />
+          <FmtBtn icon={Underline} title="下划线 (Ctrl+U)" active={formats.underline} onClick={() => execCmd('underline')} />
+          <FmtBtn icon={Strikethrough} title="删除线" active={formats.strikeThrough} onClick={() => execCmd('strikeThrough')} />
+
+          {/* Text Color Picker */}
+          <div className="relative" ref={colorMenuRef}>
+            <FmtBtn
+              icon={Palette}
+              title="文字颜色"
+              active={colorMenuOpen}
+              onClick={() => setColorMenuOpen((v) => !v)}
+            />
+            {colorMenuOpen && (
+              <div
+                className="absolute left-0 top-full mt-1 p-2 rounded-xl border shadow-xl z-50 flex items-center gap-1.5"
+                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                {TEXT_COLORS.map((c) => (
+                  <button
+                    key={c.value}
+                    type="button"
+                    title={c.label}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      execCmd('foreColor', c.value);
+                      setColorMenuOpen(false);
+                    }}
+                    className="w-5 h-5 rounded-full border cursor-pointer hover:scale-110 transition-transform"
+                    style={{ background: c.value, borderColor: 'var(--border-strong)' }}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="w-px h-4 mx-1" style={{ background: 'var(--border-strong)' }} />
+
+          <FmtBtn
+            icon={List}
+            title="无序列表"
+            active={formats.insertUnorderedList}
+            onClick={() => execCmd('insertUnorderedList')}
+          />
+          <FmtBtn
+            icon={ListOrdered}
+            title="有序列表"
+            active={formats.insertOrderedList}
+            onClick={() => execCmd('insertOrderedList')}
+          />
+          <FmtBtn
+            icon={IndentIncrease}
+            title="增加缩进 (Tab)"
+            onClick={() => handleEditorIndent(false)}
+          />
+          <FmtBtn
+            icon={IndentDecrease}
+            title="减少缩进 (Shift+Tab)"
+            onClick={() => handleEditorIndent(true)}
+          />
+
+          <div className="w-px h-4 mx-1" style={{ background: 'var(--border-strong)' }} />
+
+          <FmtBtn icon={AlignLeft} title="左对齐" active={formats.justifyLeft} onClick={() => execCmd('justifyLeft')} />
+          <FmtBtn icon={AlignCenter} title="居中对齐" active={formats.justifyCenter} onClick={() => execCmd('justifyCenter')} />
+          <FmtBtn icon={AlignRight} title="右对齐" active={formats.justifyRight} onClick={() => execCmd('justifyRight')} />
+          <FmtBtn icon={Quote} title="引用块" onClick={handleInsertBlockquote} />
+
+          <div className="w-px h-4 mx-1" style={{ background: 'var(--border-strong)' }} />
+
           <FmtBtn icon={Link2} title="插入链接" onClick={handleInsertLink} />
-          <div className="w-px h-4 mx-1.5" style={{ background: 'var(--border-strong)' }} />
+          <FmtBtn
+            icon={ImageIcon}
+            title="插入内嵌图片（也可直接 Ctrl+V 粘贴截图）"
+            onClick={() => inlineImageInputRef.current?.click()}
+          />
+          <FmtBtn icon={RemoveFormatting} title="清除选中格式" onClick={() => execCmd('removeFormat')} />
+
+          <div className="w-px h-4 mx-1" style={{ background: 'var(--border-strong)' }} />
+
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -291,17 +706,52 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             <span>添加附件</span>
           </button>
           <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleAddFiles} />
+          <input
+            ref={inlineImageInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={handleInlineImagePicked}
+          />
         </div>
 
         {/* Editable Body */}
-        <div className="px-5 py-3">
+        <div className="px-5 py-3 relative">
           <div
-            ref={editorRef}
-            contentEditable
-            suppressContentEditableWarning
-            className="tw-editor"
-            aria-label="邮件正文编辑器"
-          />
+            className={`rounded-xl border transition-colors ${
+              dragOver ? 'border-blue-500 ring-2 ring-blue-500/25' : ''
+            }`}
+            style={{
+              background: 'var(--bg-surface)',
+              borderColor: dragOver ? 'var(--accent)' : 'var(--border-subtle)',
+            }}
+          >
+            <div
+              ref={editorRef}
+              contentEditable
+              suppressContentEditableWarning
+              onKeyDown={handleEditorKeyDown}
+              onPaste={handleEditorPaste}
+              onKeyUp={syncToolbarFormats}
+              onMouseUp={syncToolbarFormats}
+              data-placeholder="输入邮件正文…（按 Tab 缩进，Shift+Tab 取消缩进，支持 Ctrl+V 粘贴截图，Ctrl+Enter 发送）"
+              className={`tw-editor overflow-y-auto ${maximized ? 'max-h-[58vh] min-h-[380px]' : 'max-h-[45vh]'}`}
+              aria-label="邮件正文编辑器"
+            />
+          </div>
+          {dragOver && (
+            <div
+              className="absolute inset-3 rounded-xl flex items-center justify-center text-sm font-medium pointer-events-none border-2 border-dashed"
+              style={{
+                background: 'rgba(11, 110, 243, 0.08)',
+                borderColor: 'var(--accent)',
+                color: 'var(--accent)',
+              }}
+            >
+              松开鼠标即可添加为邮件附件
+            </div>
+          )}
         </div>
 
         {/* Attached Files List */}
@@ -314,7 +764,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                 style={{ background: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}
               >
                 <Paperclip size={12} style={{ color: 'var(--accent)' }} />
-                <span className="max-w-[160px] truncate">{f.name}</span>
+                <span className="max-w-[180px] truncate">{f.name}</span>
                 <span style={{ color: 'var(--text-muted)' }}>({formatBytes(f.size)})</span>
                 <button
                   type="button"
@@ -336,19 +786,25 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
 
         {/* Footer Actions */}
         <div
-          className="px-5 py-3 border-t flex items-center justify-between gap-2"
+          className="px-5 py-3 border-t flex items-center justify-between gap-2 flex-wrap"
           style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-app)' }}
         >
-          <button
-            type="button"
-            disabled={savingDraft}
-            onClick={handleSaveDraft}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
-            style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}
-          >
-            <Save size={14} />
-            <span>{savingDraft ? '保存中…' : '存为草稿'}</span>
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              disabled={savingDraft}
+              onClick={handleSaveDraft}
+              title="保存草稿 (Ctrl+S)"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-60"
+              style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}
+            >
+              <Save size={14} />
+              <span>{savingDraft ? '保存中…' : '存为草稿'}</span>
+            </button>
+            <span className="text-[11px] hidden sm:inline" style={{ color: 'var(--text-muted)' }}>
+              Tab 缩进 · Ctrl+S 存草稿 · Ctrl+Enter 发送
+            </span>
+          </div>
 
           <div className="flex items-center gap-2">
             <button
@@ -362,6 +818,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
             <button
               type="submit"
               disabled={sending || accounts.length === 0}
+              title="发送邮件 (Ctrl+Enter)"
               className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
               style={{ background: 'var(--accent)' }}
             >
@@ -378,14 +835,21 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
 const FmtBtn: React.FC<{
   icon: React.ComponentType<{ size?: number }>;
   title: string;
+  active?: boolean;
   onClick: () => void;
-}> = ({ icon: Icon, title, onClick }) => (
+}> = ({ icon: Icon, title, active, onClick }) => (
   <button
     type="button"
     title={title}
+    aria-label={title}
+    aria-pressed={active}
+    onMouseDown={(e) => e.preventDefault()}
     onClick={onClick}
-    className="p-1.5 rounded-md hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
-    style={{ color: 'var(--text-secondary)' }}
+    className="p-1.5 rounded-md hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer transition-colors"
+    style={{
+      background: active ? 'var(--accent-soft)' : 'transparent',
+      color: active ? 'var(--accent)' : 'var(--text-secondary)',
+    }}
   >
     <Icon size={14} />
   </button>
@@ -461,6 +925,11 @@ const RecipientInput: React.FC<RecipientInputProps> = ({ value, onChange, contac
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' && (!focused || suggestions.length === 0)) {
+      // Never accidentally submit the compose form when pressing Enter in recipient fields
+      e.preventDefault();
+      return;
+    }
     if (suggestions.length === 0) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();

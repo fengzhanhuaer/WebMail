@@ -7,6 +7,8 @@ interface ModalDialogProps {
   title: string;
   subtitle?: string;
   widthClass?: string;
+  preventBackdropClose?: boolean;
+  headerExtra?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -20,6 +22,8 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
   title,
   subtitle,
   widthClass = 'w-[min(640px,94vw)]',
+  preventBackdropClose = false,
+  headerExtra,
   children,
 }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -58,24 +62,24 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
       }
     };
 
-    if (!supportsClosedBy) {
+    if (!supportsClosedBy && !preventBackdropClose) {
       dialog.addEventListener('click', handleBackdropClick);
     }
 
     return () => {
       dialog.removeEventListener('close', handleClose);
-      if (!supportsClosedBy) {
+      if (!supportsClosedBy && !preventBackdropClose) {
         dialog.removeEventListener('click', handleBackdropClick);
       }
     };
-  }, [onClose]);
+  }, [onClose, preventBackdropClose]);
 
   if (!open) return null;
 
   return (
     <dialog
       ref={dialogRef}
-      {...({ closedby: 'any' } as Record<string, string>)}
+      {...({ closedby: preventBackdropClose ? 'closerequest' : 'any' } as Record<string, string>)}
       aria-labelledby={titleId}
       className={`tw-dialog ${widthClass}`}
     >
@@ -94,15 +98,18 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
               </p>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => dialogRef.current?.close()}
-            aria-label="关闭对话框"
-            className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/10 dark:hover:bg-white/10"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <X size={18} />
-          </button>
+          <div className="flex items-center gap-1">
+            {headerExtra}
+            <button
+              type="button"
+              onClick={() => dialogRef.current?.close()}
+              aria-label="关闭对话框"
+              className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-black/10 dark:hover:bg-white/10"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <X size={18} />
+            </button>
+          </div>
         </div>
         <div className="overflow-y-auto flex-1">{children}</div>
       </div>
