@@ -63,6 +63,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/folders/summary", s.requireAuth(s.handleFolderSummary))
 	mux.HandleFunc("GET /api/messages", s.requireAuth(s.handleListMessages))
+	mux.HandleFunc("POST /api/messages/mark-all-read", s.requireAuth(s.handleMarkAllRead))
 	mux.HandleFunc("GET /api/messages/{id}", s.requireAuth(s.handleGetMessage))
 	mux.HandleFunc("PATCH /api/messages/{id}/flags", s.requireAuth(s.handleUpdateMessageFlags))
 	mux.HandleFunc("POST /api/messages/{id}/move", s.requireAuth(s.handleMoveMessage))

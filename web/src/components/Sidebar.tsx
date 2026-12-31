@@ -5,10 +5,12 @@ import {
   ArrowDown,
   ArrowUp,
   BookUser,
+  CheckCheck,
   ChevronDown,
   ChevronRight,
   FileText,
   Folder as FolderIcon,
+  FolderOpen,
   GripVertical,
   Inbox,
   LogOut,
@@ -29,6 +31,7 @@ import {
 } from 'lucide-react';
 import type { Account, ActiveSelection, Folder, UnifiedCounts } from '../types/mail';
 import { providerLabel } from '../lib/format';
+import { ContextMenu, type ContextMenuState } from './ContextMenu';
 
 interface SidebarProps {
   accounts: Account[];
@@ -42,6 +45,7 @@ interface SidebarProps {
   onCompose: () => void;
   onSyncAll: () => void;
   onSyncAccount: (accountId: string) => void;
+  onMarkAllRead: (scope: { view?: string; accountId?: string; folderId?: string }, label: string) => void;
   onManageAccount: (account: Account) => void;
   onReorderAccounts: (accountIds: string[]) => void;
   onDeleteAccount: (account: Account) => void;
@@ -101,6 +105,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCompose,
   onSyncAll,
   onSyncAccount,
+  onMarkAllRead,
   onManageAccount,
   onReorderAccounts,
   onDeleteAccount,
@@ -115,6 +120,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [reordering, setReordering] = useState(false);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   const toggleAccount = (id: string) => {
     setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -236,6 +242,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onCloseMobile?.();
                     onSelect({ kind: 'unified', view: item.view, title: item.label });
                   }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setContextMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      title: item.label,
+                      items: [
+                        ...(item.view !== 'unified:drafts'
+                          ? [
+                              {
+                                id: 'mark-all-read',
+                                label: '全部标为已读',
+                                icon: <CheckCheck size={14} />,
+                                onSelect: () => onMarkAllRead({ view: item.view }, item.label),
+                              },
+                            ]
+                          : []),
+                        {
+                          id: 'open',
+                          label: '打开此视图',
+                          icon: <FolderOpen size={14} />,
+                          onSelect: () => {
+                            onCloseMobile?.();
+                            onSelect({ kind: 'unified', view: item.view, title: item.label });
+                          },
+                        },
+                        { id: 'div-1', divider: true },
+                        {
+                          id: 'sync-all',
+                          label: '同步全部邮箱',
+                          icon: <RefreshCw size={14} />,
+                          onSelect: onSyncAll,
+                        },
+                      ],
+                    });
+                  }}
                   className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors cursor-pointer"
                   style={{
                     background: isActive ? 'var(--bg-selected)' : 'transparent',
@@ -345,7 +387,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       borderTop: isDragOver ? '2px solid var(--accent)' : '2px solid transparent',
                     }}
                   >
-                    <div className="group flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5">
+                    <div
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setContextMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          title: acc.email,
+                          items: [
+                            {
+                              id: 'mark-account-read',
+                              label: '此账号全部标为已读',
+                              icon: <CheckCheck size={14} />,
+                              onSelect: () => onMarkAllRead({ accountId: acc.id }, acc.email),
+                            },
+                            {
+                              id: 'toggle-expand',
+                              label: isExpanded ? '折叠文件夹' : '展开文件夹',
+                              icon: isExpanded ? <ChevronRight size={14} /> : <ChevronDown size={14} />,
+                              onSelect: () => toggleAccount(acc.id),
+                            },
+                            {
+                              id: 'sync-account',
+                              label: '立即同步此账号',
+                              icon: <RefreshCw size={14} />,
+                              onSelect: () => onSyncAccount(acc.id),
+                            },
+                            {
+                              id: 'manage-account',
+                              label: '账号设置与存储',
+                              icon: <SlidersHorizontal size={14} />,
+                              onSelect: closeThen(() => onManageAccount(acc)),
+                            },
+                            { id: 'div-del', divider: true },
+                            {
+                              id: 'delete-account',
+                              label: '移除此账号',
+                              icon: <Trash2 size={14} />,
+                              danger: true,
+                              onSelect: closeThen(() => onDeleteAccount(acc)),
+                            },
+                          ],
+                        });
+                      }}
+                      className="group flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5"
+                    >
                       {reordering ? (
                         <span className="cursor-grab p-0.5" style={{ color: 'var(--text-muted)' }} title="拖拽调整顺序">
                           <GripVertical size={13} />
@@ -475,6 +561,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                     accountEmail: acc.email,
                                   });
                                 }}
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  setContextMenu({
+                                    x: e.clientX,
+                                    y: e.clientY,
+                                    title: `${acc.displayName} · ${folder.displayName}`,
+                                    items: [
+                                      {
+                                        id: 'mark-folder-read',
+                                        label: '此文件夹全部标为已读',
+                                        icon: <CheckCheck size={14} />,
+                                        disabled: folder.unreadCount === 0,
+                                        onSelect: () =>
+                                          onMarkAllRead({ folderId: folder.id }, `${acc.displayName} / ${folder.displayName}`),
+                                      },
+                                      {
+                                        id: 'open-folder',
+                                        label: '打开文件夹',
+                                        icon: <FolderOpen size={14} />,
+                                        onSelect: () => {
+                                          onCloseMobile?.();
+                                          onSelect({
+                                            kind: 'folder',
+                                            accountId: acc.id,
+                                            folderId: folder.id,
+                                            title: folder.displayName,
+                                            accountEmail: acc.email,
+                                          });
+                                        },
+                                      },
+                                      { id: 'div-sync', divider: true },
+                                      {
+                                        id: 'sync-acc',
+                                        label: '同步此账号',
+                                        icon: <RefreshCw size={14} />,
+                                        onSelect: () => onSyncAccount(acc.id),
+                                      },
+                                    ],
+                                  });
+                                }}
                                 className="w-full flex items-center gap-2 px-2 py-1.5 lg:py-1 rounded-md text-[12.5px] transition-colors cursor-pointer"
                                 style={{
                                   background: isActive ? 'var(--bg-selected)' : 'transparent',
@@ -569,6 +695,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
     </aside>
+    <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     </>
   );
 };

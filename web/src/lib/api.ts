@@ -175,6 +175,11 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(flags),
     }),
+  markAllRead: (scope: { view?: string; accountId?: string; folderId?: string }) =>
+    request<{ ok: boolean; updated: number }>('/api/messages/mark-all-read', {
+      method: 'POST',
+      body: JSON.stringify(scope),
+    }),
   moveMessage: (id: string, targetFolderId: string) =>
     request<{ ok: boolean }>(`/api/messages/${id}/move`, {
       method: 'POST',

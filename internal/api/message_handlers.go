@@ -191,6 +191,59 @@ func (s *Server) syncFlagsAsync(accountID, folderID string, uid uint32, isSeen, 
 	_ = s.Mail.SetRemoteFlags(ctx, acc, folder, uid, isSeen, isFlagged)
 }
 
+func (s *Server) handleMarkAllRead(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		View      string `json:"view"`
+		AccountID string `json:"accountId"`
+		FolderID  string `json:"folderId"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if strings.TrimSpace(body.View) == "" && strings.TrimSpace(body.AccountID) == "" && strings.TrimSpace(body.FolderID) == "" {
+		writeError(w, http.StatusBadRequest, "请指定要全部已读的文件夹、账号或视图")
+		return
+	}
+
+	refs, err := s.Store.MarkAllRead(db.MarkAllReadScope{
+		View:      strings.TrimSpace(body.View),
+		AccountID: strings.TrimSpace(body.AccountID),
+		FolderID:  strings.TrimSpace(body.FolderID),
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if len(refs) > 0 {
+		type key struct{ accID, folderID string }
+		grouped := make(map[key][]uint32)
+		for _, ref := range refs {
+			k := key{ref.AccountID, ref.FolderID}
+			grouped[k] = append(grouped[k], ref.UID)
+		}
+		go func() {
+			seen := true
+			for k, uids := range grouped {
+				acc, err := s.Store.GetAccount(k.accID)
+				if err != nil || acc == nil {
+					continue
+				}
+				folder, err := s.Store.GetFolderInAccount(k.accID, k.folderID)
+				if err != nil || folder == nil {
+					continue
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				_ = s.Mail.SetRemoteFlagsBatch(ctx, acc, folder, uids, &seen, nil)
+				cancel()
+			}
+		}()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": len(refs)})
+}
+
 func (s *Server) handleMoveMessage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	msg, err := s.Store.GetMessage(id)

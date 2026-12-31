@@ -83,6 +83,7 @@ export default function App() {
   const [logsOpen, setLogsOpen] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState<Account | null>(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
   const [toast, setToast] = useState<{ text: string; kind: 'info' | 'err' } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -484,12 +485,88 @@ export default function App() {
     refreshAccountsAndCounts();
   };
 
-  const handleToggleSeen = async (msg: MessageDetail) => {
+  const handleToggleSeen = async (msg: MessageSummary) => {
     const nextVal = !msg.isSeen;
-    setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, isSeen: nextVal } : m)));
-    setActiveMessage({ ...msg, isSeen: nextVal });
+    setMessages((prev) => {
+      if (filter === 'unread' && nextVal) {
+        return prev.filter((m) => m.id !== msg.id);
+      }
+      return prev.map((m) => (m.id === msg.id ? { ...m, isSeen: nextVal } : m));
+    });
+    if (activeMessage?.id === msg.id) {
+      setActiveMessage({ ...activeMessage, isSeen: nextVal });
+    }
     await api.updateFlags(msg.id, { isSeen: nextVal });
     refreshAccountsAndCounts();
+  };
+
+  const handleMarkAllRead = async (
+    scope: { view?: string; accountId?: string; folderId?: string },
+    label: string
+  ) => {
+    if (markingAllRead) return;
+    setMarkingAllRead(true);
+    try {
+      const res = await api.markAllRead(scope);
+      const updated = res.updated || 0;
+      if (updated === 0) {
+        showToast(`「${label}」当前没有未读邮件`);
+        return;
+      }
+      const matchesMsg = (m: MessageSummary) => {
+        if (scope.folderId) return m.folderId === scope.folderId;
+        if (scope.accountId) return m.accountId === scope.accountId;
+        if (scope.view === 'unified:starred') return m.isFlagged;
+        if (scope.view === 'unified:inbox') return m.folderRole === 'inbox';
+        if (scope.view === 'unified:junk') return m.folderRole === 'junk';
+        if (scope.view === 'unified:trash') return m.folderRole === 'trash';
+        if (scope.view === 'unified:sent') return m.folderRole === 'sent';
+        return true;
+      };
+      setMessages((prev) => {
+        if (filter === 'unread') {
+          return prev.filter((m) => !matchesMsg(m));
+        }
+        return prev.map((m) => (matchesMsg(m) ? { ...m, isSeen: true } : m));
+      });
+      if (activeMessage && matchesMsg(activeMessage)) {
+        setActiveMessage({ ...activeMessage, isSeen: true });
+      }
+      await refreshAccountsAndCounts();
+      showToast(`已将「${label}」中 ${updated} 封未读邮件全部标为已读`);
+    } catch (err: any) {
+      showToast(err.message || '一键已读失败', 'err');
+    } finally {
+      setMarkingAllRead(false);
+    }
+  };
+
+  const handleMarkCurrentSelectionAllRead = () => {
+    if (selection.kind === 'folder') {
+      handleMarkAllRead({ folderId: selection.folderId }, selection.title);
+    } else {
+      handleMarkAllRead({ view: selection.view }, selection.title);
+    }
+  };
+
+  const handleReplySummary = async (msg: MessageSummary, replyAll: boolean) => {
+    try {
+      const detail =
+        activeMessage?.id === msg.id ? activeMessage : (await api.getMessage(msg.id, false)).message;
+      handleReply(detail, replyAll);
+    } catch (err: any) {
+      showToast(err.message || '加载邮件正文失败', 'err');
+    }
+  };
+
+  const handleForwardSummary = async (msg: MessageSummary) => {
+    try {
+      const detail =
+        activeMessage?.id === msg.id ? activeMessage : (await api.getMessage(msg.id, false)).message;
+      handleForward(detail);
+    } catch (err: any) {
+      showToast(err.message || '加载邮件正文失败', 'err');
+    }
   };
 
   const handleMoveMessage = async (msg: MessageDetail, targetFolderId: string) => {
@@ -505,12 +582,14 @@ export default function App() {
     }
   };
 
-  const handleMarkJunk = async (msg: MessageDetail, isJunk: boolean) => {
+  const handleMarkJunk = async (msg: MessageSummary, isJunk: boolean) => {
     try {
       await api.markJunk(msg.id, isJunk);
       setMessages((prev) => prev.filter((m) => m.id !== msg.id));
-      setActiveMessage(null);
-      setSelectedId(null);
+      if (activeMessage?.id === msg.id) {
+        setActiveMessage(null);
+        setSelectedId(null);
+      }
       refreshAccountsAndCounts();
       showToast(isJunk ? '已标记为垃圾邮件并移至垃圾邮件文件夹' : '已标记为非垃圾邮件并移回收件箱');
     } catch (err: any) {
@@ -518,14 +597,16 @@ export default function App() {
     }
   };
 
-  const handleDeleteMessage = async (msg: MessageDetail) => {
+  const handleDeleteMessage = async (msg: MessageSummary) => {
     try {
       const permanent = msg.folderRole === 'trash';
       if (permanent && !window.confirm('确定要永久删除这封邮件吗？此操作无法撤销。')) return;
       await api.deleteMessage(msg.id, permanent);
       setMessages((prev) => prev.filter((m) => m.id !== msg.id));
-      setActiveMessage(null);
-      setSelectedId(null);
+      if (activeMessage?.id === msg.id) {
+        setActiveMessage(null);
+        setSelectedId(null);
+      }
       refreshAccountsAndCounts();
       showToast(permanent ? '已永久删除邮件' : '已移至已删除');
     } catch (err: any) {
@@ -685,6 +766,7 @@ export default function App() {
           api.syncAccount(id);
           showToast('正在后台同步邮箱…');
         }}
+        onMarkAllRead={handleMarkAllRead}
         onManageAccount={(acc) => setManagingAccount(acc)}
         onReorderAccounts={handleReorderAccounts}
         onDeleteAccount={(acc) => setDeletingAccount(acc)}
@@ -721,6 +803,13 @@ export default function App() {
           onFilterChange={setFilter}
           onSelectMessage={handleSelectMessage}
           onToggleStar={handleToggleStar}
+          onToggleSeen={handleToggleSeen}
+          onReplyMessage={handleReplySummary}
+          onForwardMessage={handleForwardSummary}
+          onMarkJunk={handleMarkJunk}
+          onDeleteMessage={handleDeleteMessage}
+          onMarkAllRead={handleMarkCurrentSelectionAllRead}
+          markingAllRead={markingAllRead}
           onOpenDraft={handleOpenDraft}
           onDeleteDraft={handleDeleteDraft}
           onLoadMore={handleLoadMoreMessages}

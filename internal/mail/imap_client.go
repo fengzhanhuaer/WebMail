@@ -747,8 +747,26 @@ func (s *ClientService) fetchUIDChunk(
 
 // SetRemoteFlags syncs \Seen or \Flagged changes back to the IMAP server (or Microsoft Graph).
 func (s *ClientService) SetRemoteFlags(ctx context.Context, acc *db.Account, folder *db.Folder, uid uint32, isSeen, isFlagged *bool) error {
+	return s.SetRemoteFlagsBatch(ctx, acc, folder, []uint32{uid}, isSeen, isFlagged)
+}
+
+// SetRemoteFlagsBatch syncs \Seen or \Flagged changes for multiple UIDs in a single folder
+// using one IMAP connection (or batched Microsoft Graph calls).
+func (s *ClientService) SetRemoteFlagsBatch(ctx context.Context, acc *db.Account, folder *db.Folder, uids []uint32, isSeen, isFlagged *bool) error {
+	if len(uids) == 0 {
+		return nil
+	}
 	if isGraphFolder(folder) {
-		return s.SetGraphMessageFlags(ctx, acc, folder, uid, isSeen, isFlagged)
+		var firstErr error
+		for _, uid := range uids {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := s.SetGraphMessageFlags(ctx, acc, folder, uid, isSeen, isFlagged); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		return firstErr
 	}
 	c, err := s.ConnectIMAP(ctx, acc)
 	if err != nil {
@@ -760,25 +778,41 @@ func (s *ClientService) SetRemoteFlags(ctx context.Context, acc *db.Account, fol
 		return err
 	}
 
-	var uidSet imap.UIDSet
-	uidSet.AddNum(imap.UID(uid))
-
-	if isSeen != nil {
-		op := imap.StoreFlagsDel
-		if *isSeen {
-			op = imap.StoreFlagsAdd
+	const batchSize = 200
+	for start := 0; start < len(uids); start += batchSize {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if err := c.Store(uidSet, &imap.StoreFlags{Op: op, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
-			return err
+		end := start + batchSize
+		if end > len(uids) {
+			end = len(uids)
 		}
-	}
-	if isFlagged != nil {
-		op := imap.StoreFlagsDel
-		if *isFlagged {
-			op = imap.StoreFlagsAdd
+		var uidSet imap.UIDSet
+		for _, uid := range uids[start:end] {
+			if uid != 0 {
+				uidSet.AddNum(imap.UID(uid))
+			}
 		}
-		if err := c.Store(uidSet, &imap.StoreFlags{Op: op, Silent: true, Flags: []imap.Flag{imap.FlagFlagged}}, nil).Close(); err != nil {
-			return err
+		if len(uidSet) == 0 {
+			continue
+		}
+		if isSeen != nil {
+			op := imap.StoreFlagsDel
+			if *isSeen {
+				op = imap.StoreFlagsAdd
+			}
+			if err := c.Store(uidSet, &imap.StoreFlags{Op: op, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
+				return err
+			}
+		}
+		if isFlagged != nil {
+			op := imap.StoreFlagsDel
+			if *isFlagged {
+				op = imap.StoreFlagsAdd
+			}
+			if err := c.Store(uidSet, &imap.StoreFlags{Op: op, Silent: true, Flags: []imap.Flag{imap.FlagFlagged}}, nil).Close(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

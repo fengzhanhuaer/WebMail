@@ -1,7 +1,27 @@
-import React, { useCallback, useEffect, useRef } from 'react';
-import { FileEdit, Loader2, Menu, Paperclip, PenSquare, RefreshCw, Search, Star, Trash2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  CheckCheck,
+  FileEdit,
+  Forward,
+  Inbox,
+  Loader2,
+  Mail,
+  MailOpen,
+  Menu,
+  Paperclip,
+  PenSquare,
+  RefreshCw,
+  Reply,
+  ReplyAll,
+  Search,
+  ShieldAlert,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { ActiveSelection, Draft, MessageSummary } from '../types/mail';
 import { formatListDate, providerLabel } from '../lib/format';
+import { ContextMenu, type ContextMenuState } from './ContextMenu';
 
 interface MessageListProps {
   selection: ActiveSelection;
@@ -17,6 +37,13 @@ interface MessageListProps {
   onFilterChange: (f: 'all' | 'unread' | 'starred' | 'attachments') => void;
   onSelectMessage: (msg: MessageSummary) => void;
   onToggleStar: (msg: MessageSummary, e: React.MouseEvent) => void;
+  onToggleSeen: (msg: MessageSummary) => void;
+  onReplyMessage: (msg: MessageSummary, replyAll: boolean) => void;
+  onForwardMessage: (msg: MessageSummary) => void;
+  onMarkJunk: (msg: MessageSummary, isJunk: boolean) => void;
+  onDeleteMessage: (msg: MessageSummary) => void;
+  onMarkAllRead: () => void;
+  markingAllRead?: boolean;
   onOpenDraft: (draft: Draft) => void;
   onDeleteDraft: (id: string, e: React.MouseEvent) => void;
   onLoadMore: () => void;
@@ -47,6 +74,13 @@ export const MessageList: React.FC<MessageListProps> = ({
   onFilterChange,
   onSelectMessage,
   onToggleStar,
+  onToggleSeen,
+  onReplyMessage,
+  onForwardMessage,
+  onMarkJunk,
+  onDeleteMessage,
+  onMarkAllRead,
+  markingAllRead = false,
   onOpenDraft,
   onDeleteDraft,
   onLoadMore,
@@ -63,6 +97,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const onLoadMoreRef = useRef(onLoadMore);
   onLoadMoreRef.current = onLoadMore;
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   // Reset scroll to top when switching folder/view/filter
   const selectionKey =
@@ -201,25 +236,40 @@ export const MessageList: React.FC<MessageListProps> = ({
           )}
         </div>
 
-        {/* Quick Filter Chips */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {FILTERS.map((f) => {
-            const active = filter === f.id;
-            return (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => onFilterChange(f.id)}
-                className="px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer"
-                style={{
-                  background: active ? 'var(--accent-soft)' : 'transparent',
-                  color: active ? 'var(--accent)' : 'var(--text-secondary)',
-                }}
-              >
-                {f.label}
-              </button>
-            );
-          })}
+        {/* Quick Filter Chips + One-Click Mark All Read */}
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {FILTERS.map((f) => {
+              const active = filter === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => onFilterChange(f.id)}
+                  className="px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer shrink-0"
+                  style={{
+                    background: active ? 'var(--accent-soft)' : 'transparent',
+                    color: active ? 'var(--accent)' : 'var(--text-secondary)',
+                  }}
+                >
+                  {f.label}
+                </button>
+              );
+            })}
+          </div>
+          {!showDrafts && (
+            <button
+              type="button"
+              onClick={onMarkAllRead}
+              disabled={markingAllRead || total === 0}
+              title={`将当前「${selection.title}」中所有未读邮件一键标为已读`}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer shrink-0 hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-45 disabled:cursor-not-allowed"
+              style={{ color: 'var(--accent)' }}
+            >
+              {markingAllRead ? <Loader2 size={12.5} className="animate-spin" /> : <CheckCheck size={13.5} />}
+              <span>全部已读</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -295,6 +345,74 @@ export const MessageList: React.FC<MessageListProps> = ({
                 <div
                   key={msg.id}
                   onClick={() => onSelectMessage(msg)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    const isJunk = msg.folderRole === 'junk';
+                    const isTrash = msg.folderRole === 'trash';
+                    setContextMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      title: msg.subject || '(无主题)',
+                      items: [
+                        {
+                          id: 'toggle-seen',
+                          label: msg.isSeen ? '标为未读' : '标为已读',
+                          icon: msg.isSeen ? <Mail size={14} /> : <MailOpen size={14} />,
+                          onSelect: () => onToggleSeen(msg),
+                        },
+                        {
+                          id: 'toggle-star',
+                          label: msg.isFlagged ? '取消星标' : '添加星标',
+                          icon: <Star size={14} className={msg.isFlagged ? 'fill-amber-400 text-amber-400' : ''} />,
+                          onSelect: () => onToggleStar(msg, e),
+                        },
+                        { id: 'div-reply', divider: true },
+                        {
+                          id: 'reply',
+                          label: '回复发件人',
+                          icon: <Reply size={14} />,
+                          onSelect: () => onReplyMessage(msg, false),
+                        },
+                        {
+                          id: 'reply-all',
+                          label: '全部回复',
+                          icon: <ReplyAll size={14} />,
+                          onSelect: () => onReplyMessage(msg, true),
+                        },
+                        {
+                          id: 'forward',
+                          label: '转发邮件',
+                          icon: <Forward size={14} />,
+                          onSelect: () => onForwardMessage(msg),
+                        },
+                        { id: 'div-folder', divider: true },
+                        {
+                          id: 'junk',
+                          label: isJunk ? '标为非垃圾邮件（移回收件箱）' : '标为垃圾邮件',
+                          icon: isJunk ? <Inbox size={14} /> : <ShieldAlert size={14} />,
+                          onSelect: () => onMarkJunk(msg, !isJunk),
+                        },
+                        ...(!showDrafts
+                          ? [
+                              {
+                                id: 'mark-all-read',
+                                label: `全部已读（${selection.title}）`,
+                                icon: <CheckCheck size={14} />,
+                                onSelect: onMarkAllRead,
+                              },
+                            ]
+                          : []),
+                        { id: 'div-del', divider: true },
+                        {
+                          id: 'delete',
+                          label: isTrash ? '永久删除' : '移至已删除',
+                          icon: <Trash2 size={14} />,
+                          danger: true,
+                          onSelect: () => onDeleteMessage(msg),
+                        },
+                      ],
+                    });
+                  }}
                   className="px-3.5 py-3 lg:px-3 lg:py-2.5 cursor-pointer transition-colors relative border-b"
                   style={{
                     background: isSelected ? 'var(--bg-selected)' : 'transparent',
@@ -402,6 +520,7 @@ export const MessageList: React.FC<MessageListProps> = ({
           </>
         )}
       </div>
+      <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     </section>
   );
 };

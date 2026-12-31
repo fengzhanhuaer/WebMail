@@ -596,6 +596,142 @@ func (s *Store) ResolveAttachmentPath(att *Attachment) (string, error) {
 	return filepath.Join(baseDir, filepath.FromSlash(att.StoragePath)), nil
 }
 
+// MarkAllReadScope narrows a bulk mark-as-read operation to a folder, account, or unified view.
+type MarkAllReadScope struct {
+	View      string
+	AccountID string
+	FolderID  string
+}
+
+// MarkedReadRef identifies a single remote message whose \Seen flag was updated locally.
+type MarkedReadRef struct {
+	AccountID string
+	FolderID  string
+	UID       uint32
+}
+
+// MarkAllRead marks all unread messages matching scope as read locally, refreshes folder counts,
+// and returns the list of affected remote (accountID, folderID, uid) tuples for background remote sync.
+func (s *Store) MarkAllRead(scope MarkAllReadScope) ([]MarkedReadRef, error) {
+	var accounts []*Account
+	if scope.FolderID != "" {
+		folder, err := s.GetFolder(scope.FolderID)
+		if err != nil {
+			return nil, err
+		}
+		if folder == nil {
+			return nil, nil
+		}
+		acc, err := s.GetAccount(folder.AccountID)
+		if err != nil || acc == nil {
+			return nil, err
+		}
+		accounts = []*Account{acc}
+	} else if scope.AccountID != "" {
+		acc, err := s.GetAccount(scope.AccountID)
+		if err != nil || acc == nil {
+			return nil, err
+		}
+		accounts = []*Account{acc}
+	} else {
+		var err error
+		accounts, err = s.ListAccounts()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var refs []MarkedReadRef
+	for _, acc := range accounts {
+		var folderIDs []string
+		starredOnly := false
+
+		if scope.FolderID != "" {
+			folderIDs = []string{scope.FolderID}
+		} else if scope.View != "" {
+			switch scope.View {
+			case "unified:inbox":
+				if f, _ := s.GetFolderByRole(acc.ID, "inbox"); f != nil {
+					folderIDs = append(folderIDs, f.ID)
+				}
+			case "unified:sent":
+				if f, _ := s.GetFolderByRole(acc.ID, "sent"); f != nil {
+					folderIDs = append(folderIDs, f.ID)
+				}
+			case "unified:drafts":
+				if f, _ := s.GetFolderByRole(acc.ID, "drafts"); f != nil {
+					folderIDs = append(folderIDs, f.ID)
+				}
+			case "unified:junk":
+				if f, _ := s.GetFolderByRole(acc.ID, "junk"); f != nil {
+					folderIDs = append(folderIDs, f.ID)
+				}
+			case "unified:trash":
+				if f, _ := s.GetFolderByRole(acc.ID, "trash"); f != nil {
+					folderIDs = append(folderIDs, f.ID)
+				}
+			case "unified:starred":
+				starredOnly = true
+			}
+			if !starredOnly && scope.View != "unified:all" && len(folderIDs) == 0 {
+				continue
+			}
+		}
+
+		_, handles, _, err := s.allShardHandles(acc.ID)
+		if err != nil {
+			continue
+		}
+
+		affectedFolders := make(map[string]struct{})
+		for _, sdb := range handles {
+			var conds []string
+			var args []any
+			conds = append(conds, "is_seen = 0")
+			if starredOnly {
+				conds = append(conds, "is_flagged = 1")
+			}
+			if len(folderIDs) > 0 {
+				placeholders := make([]string, len(folderIDs))
+				for i, fid := range folderIDs {
+					placeholders[i] = "?"
+					args = append(args, fid)
+				}
+				conds = append(conds, "folder_id IN ("+strings.Join(placeholders, ",")+")")
+			}
+			where := strings.Join(conds, " AND ")
+
+			rows, err := sdb.Query(`SELECT folder_id, uid FROM messages WHERE `+where, args...)
+			if err != nil {
+				continue
+			}
+			var shardCount int
+			for rows.Next() {
+				var fid string
+				var uid uint32
+				if err := rows.Scan(&fid, &uid); err == nil {
+					shardCount++
+					affectedFolders[fid] = struct{}{}
+					if uid != 0 {
+						refs = append(refs, MarkedReadRef{AccountID: acc.ID, FolderID: fid, UID: uid})
+					}
+				}
+			}
+			_ = rows.Close()
+
+			if shardCount > 0 {
+				_, _ = sdb.Exec(`UPDATE messages SET is_seen = 1 WHERE `+where, args...)
+			}
+		}
+
+		for fid := range affectedFolders {
+			_ = s.RefreshFolderCounts(acc.ID, fid)
+		}
+	}
+
+	return refs, nil
+}
+
 func (s *Store) UpdateMessageFlags(accountID, id string, isSeen, isFlagged *bool) error {
 	_, handles, _, err := s.allShardHandles(accountID)
 	if err != nil {
