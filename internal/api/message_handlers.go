@@ -356,16 +356,40 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	ct := att.ContentType
-	if ct == "" {
-		ct = "application/octet-stream"
+	if ct == "" || strings.EqualFold(ct, "application/octet-stream") {
+		lowerName := strings.ToLower(att.Filename)
+		switch {
+		case strings.HasSuffix(lowerName, ".pdf"):
+			ct = "application/pdf"
+		case strings.HasSuffix(lowerName, ".png"):
+			ct = "image/png"
+		case strings.HasSuffix(lowerName, ".jpg"), strings.HasSuffix(lowerName, ".jpeg"):
+			ct = "image/jpeg"
+		case strings.HasSuffix(lowerName, ".gif"):
+			ct = "image/gif"
+		case strings.HasSuffix(lowerName, ".webp"):
+			ct = "image/webp"
+		case strings.HasSuffix(lowerName, ".svg"):
+			ct = "image/svg+xml"
+		default:
+			if ct == "" {
+				ct = "application/octet-stream"
+			}
+		}
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	dispType := "attachment"
-	if r.URL.Query().Get("inline") == "1" && strings.HasPrefix(strings.ToLower(ct), "image/") {
-		dispType = "inline"
-		w.Header().Set("Cache-Control", "private, max-age=86400")
-		w.Header().Set("Content-Security-Policy", "sandbox")
+	lowerCT := strings.ToLower(ct)
+	if r.URL.Query().Get("inline") == "1" {
+		if strings.HasPrefix(lowerCT, "image/") {
+			dispType = "inline"
+			w.Header().Set("Cache-Control", "private, max-age=86400")
+			w.Header().Set("Content-Security-Policy", "sandbox")
+		} else if lowerCT == "application/pdf" {
+			dispType = "inline"
+			w.Header().Set("Cache-Control", "private, max-age=86400")
+		}
 	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(dispType, map[string]string{"filename": att.Filename}))
 	_, _ = io.Copy(w, f)

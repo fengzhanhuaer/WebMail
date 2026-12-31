@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Code,
   Download,
+  Eye,
   FolderInput,
   Forward,
   Globe,
@@ -26,9 +27,11 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import type { Account, Address, Contact, MessageDetail, RemoteImageRule, RemoteImageRuleKind } from '../types/mail';
+import type { Account, Address, Attachment, Contact, MessageDetail, RemoteImageRule, RemoteImageRuleKind } from '../types/mail';
 import { api } from '../lib/api';
 import { formatBytes, formatFullDate, getInitials, providerLabel } from '../lib/format';
+import { isAttachmentPreviewable, previewBadgeMeta } from '../lib/officePreview';
+import { AttachmentPreviewModal } from './AttachmentPreviewModal';
 import {
   buildEmailIframeSrcDoc,
   domainMatchesRule,
@@ -98,6 +101,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   const [savingEmailKey, setSavingEmailKey] = useState<string>('');
   const [savingBatch, setSavingBatch] = useState(false);
   const [copiedEmailKey, setCopiedEmailKey] = useState<string>('');
+  const [previewAttachment, setPreviewAttachment] = useState<Attachment | null>(null);
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const remoteMenuRef = useRef<HTMLDivElement>(null);
@@ -130,6 +134,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
     setSavingEmailKey('');
     setSavingBatch(false);
     setCopiedEmailKey('');
+    setPreviewAttachment(null);
     attemptedUrlsRef.current = new Set();
   }, [message?.id]);
 
@@ -337,7 +342,11 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
         <div className="text-sm" style={{ color: 'var(--text-muted)' }}>
           正在读取邮件内容…
         </div>
-      </main>
+        <AttachmentPreviewModal
+        attachment={previewAttachment}
+        onClose={() => setPreviewAttachment(null)}
+      />
+    </main>
     );
   }
 
@@ -369,7 +378,11 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
             <span>添加第一个邮箱账号</span>
           </button>
         )}
-      </main>
+        <AttachmentPreviewModal
+        attachment={previewAttachment}
+        onClose={() => setPreviewAttachment(null)}
+      />
+    </main>
     );
   }
 
@@ -748,23 +761,65 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
               <Paperclip size={13} />
               附件 ({downloadableAttachments.length}):
             </span>
-            {downloadableAttachments.map((att) => (
-              <a
-                key={att.id}
-                href={`/api/attachments/${att.id}`}
-                download={att.filename}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-colors hover:border-blue-500"
-                style={{
-                  background: 'var(--bg-app)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                <Download size={12} style={{ color: 'var(--accent)' }} />
-                <span className="max-w-[180px] truncate">{att.filename}</span>
-                <span style={{ color: 'var(--text-muted)' }}>({formatBytes(att.sizeBytes)})</span>
-              </a>
-            ))}
+            {downloadableAttachments.map((att) => {
+              const badge = previewBadgeMeta(att.filename, att.contentType);
+              const canPreview = isAttachmentPreviewable(att.filename, att.contentType);
+              return (
+                <div
+                  key={att.id}
+                  className="inline-flex items-center rounded-lg border text-xs overflow-hidden transition-colors hover:border-blue-500"
+                  style={{
+                    background: 'var(--bg-app)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {canPreview ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewAttachment(att)}
+                      title={`点击在线预览：${att.filename}`}
+                      className="inline-flex items-center gap-1.5 pl-2 pr-2 py-1 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                    >
+                      <span
+                        className="px-1.5 py-0.2 rounded text-[10px] font-bold leading-4 shrink-0"
+                        style={{ background: badge.bg, color: badge.color }}
+                      >
+                        {badge.label}
+                      </span>
+                      <span className="max-w-[180px] truncate font-medium">{att.filename}</span>
+                      <span style={{ color: 'var(--text-muted)' }}>({formatBytes(att.sizeBytes)})</span>
+                      <Eye size={12} className="shrink-0 opacity-70" style={{ color: 'var(--accent)' }} />
+                    </button>
+                  ) : (
+                    <a
+                      href={`/api/attachments/${att.id}`}
+                      download={att.filename}
+                      className="inline-flex items-center gap-1.5 pl-2 pr-2 py-1 hover:bg-black/5 dark:hover:bg-white/5"
+                    >
+                      <span
+                        className="px-1.5 py-0.2 rounded text-[10px] font-bold leading-4 shrink-0"
+                        style={{ background: badge.bg, color: badge.color }}
+                      >
+                        {badge.label}
+                      </span>
+                      <span className="max-w-[180px] truncate">{att.filename}</span>
+                      <span style={{ color: 'var(--text-muted)' }}>({formatBytes(att.sizeBytes)})</span>
+                    </a>
+                  )}
+                  <a
+                    href={`/api/attachments/${att.id}`}
+                    download={att.filename}
+                    title={`下载 ${att.filename}`}
+                    aria-label={`下载 ${att.filename}`}
+                    className="inline-flex items-center justify-center px-2 py-1 border-l hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                    style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent)' }}
+                  >
+                    <Download size={12} />
+                  </a>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -808,6 +863,10 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
           </div>
         )}
       </div>
+      <AttachmentPreviewModal
+        attachment={previewAttachment}
+        onClose={() => setPreviewAttachment(null)}
+      />
     </main>
   );
 };
