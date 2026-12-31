@@ -28,8 +28,9 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ menu, onClose }) => {
   const supportsPopover =
     typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
 
-  // Promote to top-layer via native Popover API when supported; sync light-dismiss back to React state
-  useEffect(() => {
+  // Promote to top-layer via native Popover API, measure real dimensions, clamp inside viewport,
+  // and focus the first enabled item — all before first paint so menus near bottom/right edges never clip.
+  useLayoutEffect(() => {
     const el = menuRef.current as (HTMLDivElement & {
       showPopover?: () => void;
       hidePopover?: () => void;
@@ -45,6 +46,34 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ menu, onClose }) => {
       } catch {
         // Fallback to fixed overlay positioning if top-layer promotion is unavailable
       }
+    }
+
+    const rect = el.getBoundingClientRect();
+    const pad = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    // Flip upward/leftward when cursor is close to viewport edges, then clamp safely within [pad, max]
+    let left = menu.x;
+    if (left + rect.width + pad > vw) {
+      left = menu.x - rect.width;
+    }
+    left = Math.min(Math.max(pad, left), Math.max(pad, vw - rect.width - pad));
+
+    let top = menu.y;
+    if (top + rect.height + pad > vh) {
+      top = menu.y - rect.height;
+    }
+    top = Math.min(Math.max(pad, top), Math.max(pad, vh - rect.height - pad));
+
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    setPos({ left, top });
+
+    const firstBtn = el.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)');
+    firstBtn?.focus({ preventScroll: true });
+
+    if (supportsPopover && typeof el.showPopover === 'function') {
       const onToggle = (ev: Event) => {
         const te = ev as Event & { newState?: string };
         if (te.newState === 'closed') {
@@ -96,21 +125,6 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ menu, onClose }) => {
     };
   }, [menu, onClose]);
 
-  // Clamp coordinates inside viewport edges and focus the first enabled item
-  useLayoutEffect(() => {
-    if (!menu || !menuRef.current) return;
-    const rect = menuRef.current.getBoundingClientRect();
-    const pad = 8;
-    const maxLeft = Math.max(pad, window.innerWidth - rect.width - pad);
-    const maxTop = Math.max(pad, window.innerHeight - rect.height - pad);
-    const left = Math.min(Math.max(pad, menu.x), maxLeft);
-    const top = Math.min(Math.max(pad, menu.y), maxTop);
-    setPos({ left, top });
-
-    const firstBtn = menuRef.current.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)');
-    firstBtn?.focus({ preventScroll: true });
-  }, [menu]);
-
   if (!menu) return null;
 
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -147,7 +161,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ menu, onClose }) => {
       aria-label={menu.title || '快捷操作菜单'}
       onKeyDown={handleMenuKeyDown}
       onContextMenu={(e) => e.preventDefault()}
-      className="fixed z-50 m-0 min-w-[196px] max-w-[260px] rounded-xl border py-1.5 shadow-xl outline-none select-none"
+      className="fixed z-50 m-0 min-w-[196px] max-w-[260px] max-h-[calc(100dvh-16px)] overflow-y-auto rounded-xl border py-1.5 shadow-xl outline-none select-none"
       style={{
         left: `${pos.left}px`,
         top: `${pos.top}px`,
