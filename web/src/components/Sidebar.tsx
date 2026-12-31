@@ -111,13 +111,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleTheme,
   onLogout,
 }) => {
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [reordering, setReordering] = useState(false);
 
   const toggleAccount = (id: string) => {
-    setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
+    setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   const moveAccountByIndex = (fromIdx: number, toIdx: number) => {
@@ -310,8 +310,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : (
             <div className="space-y-1.5">
               {accounts.map((acc, idx) => {
-                const isCollapsed = !!collapsed[acc.id];
+                const isExpanded = !!expanded[acc.id];
                 const visibleFolders = (acc.folders || []).filter((f) => f.role !== 'all');
+                const inboxUnread = visibleFolders.find((f) => f.role === 'inbox')?.unreadCount ?? 0;
                 const isDragOver = dragOverId === acc.id && draggingId !== acc.id;
                 return (
                   <div
@@ -353,10 +354,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <button
                           type="button"
                           onClick={() => toggleAccount(acc.id)}
+                          aria-expanded={isExpanded}
                           className="p-0.5 cursor-pointer"
                           style={{ color: 'var(--text-muted)' }}
                         >
-                          {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                          {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                         </button>
                       )}
                       <span
@@ -367,6 +369,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <button
                         type="button"
                         onClick={() => toggleAccount(acc.id)}
+                        aria-expanded={isExpanded}
                         className="flex-1 min-w-0 text-left cursor-pointer"
                       >
                         <div className="text-[12.5px] font-semibold truncate">{acc.displayName}</div>
@@ -374,6 +377,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {acc.email}
                         </div>
                       </button>
+                      {!reordering && !isExpanded && inboxUnread > 0 && (
+                        <span
+                          className="text-[10.5px] font-semibold px-1.5 py-0.5 rounded-full shrink-0 group-hover:hidden"
+                          style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                          title={`收件箱未读 ${inboxUnread} 封`}
+                        >
+                          {inboxUnread}
+                        </span>
+                      )}
                       {reordering ? (
                         <div className="flex items-center gap-0.5 shrink-0">
                           <button
@@ -439,7 +451,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       )}
                     </div>
 
-                    {!isCollapsed && (
+                    {isExpanded && (
                       <div className="pl-5 pr-1 mt-0.5 space-y-0.5">
                         {visibleFolders.length === 0 ? (
                           <div className="text-[11px] py-1 px-2" style={{ color: 'var(--text-muted)' }}>
