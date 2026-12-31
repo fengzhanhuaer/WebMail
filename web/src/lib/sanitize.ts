@@ -527,7 +527,12 @@ export function buildEmailIframeSrcDoc(
     font-size: 14px;
     line-height: 1.65;
     word-wrap: break-word;
-    overflow-wrap: break-word;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 640px) {
+    body {
+      padding: 14px 14px 28px 14px;
+    }
   }
   a { color: ${link}; }
   img { max-width: 100%; height: auto; }

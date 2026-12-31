@@ -499,7 +499,10 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
       </div>
 
       {/* Email Header Card */}
-      <div className="px-3.5 sm:px-6 py-3 sm:py-3.5 border-b shrink-0 space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+      <div
+        className="px-3.5 sm:px-6 py-3 sm:py-3.5 border-b shrink-0 space-y-2.5 max-h-[40dvh] overflow-y-auto lg:max-h-none lg:overflow-visible"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
         <div className="flex items-start justify-between gap-2 sm:gap-4">
           <h1 className="text-[15.5px] sm:text-[17px] font-bold leading-snug break-words">{message.subject || '(无主题)'}</h1>
           <span
@@ -901,6 +904,7 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 
 const COLLAPSE_RECIPIENT_THRESHOLD = 10;
 const COLLAPSE_RECIPIENT_PREVIEW = 8;
+const MOBILE_RECIPIENT_PREVIEW = 2;
 
 interface RecipientRowProps {
   label: string;
@@ -925,8 +929,11 @@ const RecipientRow: React.FC<RecipientRowProps> = ({
   onSaveContact,
   onCopyEmail,
 }) => {
-  const canCollapse = addresses.length > COLLAPSE_RECIPIENT_THRESHOLD;
-  const visible = canCollapse && !expanded ? addresses.slice(0, COLLAPSE_RECIPIENT_PREVIEW) : addresses;
+  const isCompactScreen = typeof window !== 'undefined' && window.innerWidth < 640;
+  const threshold = isCompactScreen ? MOBILE_RECIPIENT_PREVIEW : COLLAPSE_RECIPIENT_THRESHOLD;
+  const previewCount = isCompactScreen ? MOBILE_RECIPIENT_PREVIEW : COLLAPSE_RECIPIENT_PREVIEW;
+  const canCollapse = addresses.length > threshold;
+  const visible = canCollapse && !expanded ? addresses.slice(0, previewCount) : addresses;
   const hiddenCount = addresses.length - visible.length;
 
   return (
