@@ -327,8 +327,50 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 	tokenize='trigram'
 );
 `
-	_, err := sdb.Exec(schema)
-	return err
+	if _, err := sdb.Exec(schema); err != nil {
+		return err
+	}
+	repairRawMultipartDumps(sdb)
+	return nil
+}
+
+// repairRawMultipartDumps cleans up previously stored attachment-only multipart emails where
+// an older parser dumped raw MIME boundaries + base64 payloads into body_text/snippet.
+func repairRawMultipartDumps(sdb *sql.DB) {
+	rows, err := sdb.Query(`
+		SELECT id, has_attachments FROM messages
+		WHERE body_html = ''
+		  AND (
+			(body_text LIKE '%This is a multi-part message in MIME format%' AND body_text LIKE '%Content-Type:%')
+			OR (body_text LIKE '%Content-Transfer-Encoding: base64%' AND body_text LIKE '%Content-Disposition:%')
+		  )
+	`)
+	if err != nil {
+		return
+	}
+	type dirtyRow struct {
+		id     string
+		hasAtt int
+	}
+	var dirty []dirtyRow
+	for rows.Next() {
+		var r dirtyRow
+		if err := rows.Scan(&r.id, &r.hasAtt); err == nil {
+			dirty = append(dirty, r)
+		}
+	}
+	_ = rows.Close()
+	if len(dirty) == 0 {
+		return
+	}
+	for _, r := range dirty {
+		snip := ""
+		if r.hasAtt == 1 {
+			snip = "（包含附件）"
+		}
+		_, _ = sdb.Exec(`UPDATE messages SET body_text = '', snippet = ? WHERE id = ?`, snip, r.id)
+		_, _ = sdb.Exec(`UPDATE messages_fts SET body_text = '' WHERE message_id = ?`, r.id)
+	}
 }
 
 var reSafeSlug = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)

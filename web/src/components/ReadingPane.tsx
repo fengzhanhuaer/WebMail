@@ -812,12 +812,20 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
           )
         ) : (
           <div className="flex-1 overflow-y-auto px-6 py-4">
-            <pre
-              className="whitespace-pre-wrap font-sans text-sm leading-relaxed"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              {message.bodyText || message.snippet || '（此邮件没有正文内容）'}
-            </pre>
+            {message.bodyText && message.bodyText.trim() ? (
+              <pre
+                className="whitespace-pre-wrap font-sans text-sm leading-relaxed"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {message.bodyText}
+              </pre>
+            ) : (
+              <div className="text-sm py-2" style={{ color: 'var(--text-muted)' }}>
+                {downloadableAttachments.length > 0
+                  ? '（此邮件无正文内容，请查看上方附件）'
+                  : message.snippet || '（此邮件没有正文内容）'}
+              </div>
+            )}
           </div>
         )}
       </div>

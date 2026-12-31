@@ -141,6 +141,11 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 	var bodyTextBuilder, bodyHTMLBuilder strings.Builder
 	var attachments []db.Attachment
 	hasNonInlineAtt := false
+	sawStructuredMIME := false
+
+	if topCT, _, err := h.ContentType(); err == nil && strings.HasPrefix(strings.ToLower(topCT), "multipart/") {
+		sawStructuredMIME = true
+	}
 
 	attDir := accountAttDir
 
@@ -156,6 +161,7 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 		if p == nil {
 			continue
 		}
+		sawStructuredMIME = true
 
 		switch ph := p.Header.(type) {
 		case *mail.InlineHeader:
@@ -197,7 +203,10 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 	bodyText := bodyTextBuilder.String()
 	bodyHTML := bodyHTMLBuilder.String()
 
-	if strings.TrimSpace(bodyText) == "" && strings.TrimSpace(bodyHTML) == "" {
+	// Only fall back to raw body extraction for non-multipart messages with no parsed parts/attachments.
+	// Attachment-only multipart emails legitimately have empty text/html bodies; falling back to raw
+	// would dump raw MIME boundaries and base64 attachment payloads into BodyText.
+	if !sawStructuredMIME && len(attachments) == 0 && strings.TrimSpace(bodyText) == "" && strings.TrimSpace(bodyHTML) == "" {
 		if fallback := extractRawBodyFallback(raw); fallback != "" {
 			bodyText = fallback
 		}
@@ -218,6 +227,11 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 		bodyText = stripHTMLToText(bodyHTML)
 	}
 
+	snippet := makeSnippet(bodyText, bodyHTML)
+	if snippet == "" && hasNonInlineAtt {
+		snippet = "（包含附件）"
+	}
+
 	detail := &db.MessageDetail{
 		MessageSummary: db.MessageSummary{
 			ID:             msgID,
@@ -228,7 +242,7 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 			FromName:       fromName,
 			FromEmail:      fromEmail,
 			To:             toAddrs,
-			Snippet:        makeSnippet(bodyText, bodyHTML),
+			Snippet:        snippet,
 			Date:           date.UTC(),
 			SizeBytes:      int64(len(raw)),
 			HasAttachments: hasNonInlineAtt,
@@ -391,11 +405,36 @@ func makeSnippet(bodyText, bodyHTML string) string {
 }
 
 func extractRawBodyFallback(raw []byte) string {
+	var body string
 	if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx >= 0 {
-		return strings.TrimSpace(string(raw[idx+4:]))
+		body = strings.TrimSpace(string(raw[idx+4:]))
+	} else if idx := bytes.Index(raw, []byte("\n\n")); idx >= 0 {
+		body = strings.TrimSpace(string(raw[idx+2:]))
+	} else {
+		body = strings.TrimSpace(string(raw))
 	}
-	if idx := bytes.Index(raw, []byte("\n\n")); idx >= 0 {
-		return strings.TrimSpace(string(raw[idx+2:]))
+	if looksLikeRawMultipartMIME(body) {
+		return ""
 	}
-	return strings.TrimSpace(string(raw))
+	return body
+}
+
+func looksLikeRawMultipartMIME(s string) bool {
+	if s == "" {
+		return false
+	}
+	sample := s
+	if len(sample) > 4096 {
+		sample = sample[:4096]
+	}
+	lower := strings.ToLower(sample)
+	if strings.Contains(lower, "this is a multi-part message in mime format") &&
+		strings.Contains(lower, "content-type:") {
+		return true
+	}
+	if strings.Contains(lower, "content-transfer-encoding: base64") &&
+		strings.Contains(lower, "content-disposition:") {
+		return true
+	}
+	return false
 }

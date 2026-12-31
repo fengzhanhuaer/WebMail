@@ -137,3 +137,47 @@ func TestIsRateLimitErrorDetection(t *testing.T) {
 		t.Fatalf("unexpected rate limit detection on normal IMAP error")
 	}
 }
+
+func TestParseRawMessageEmptyBodyWithAttachmentDoesNotDumpRawMIME(t *testing.T) {
+	// Reproduces Thunderbird attachment-only multipart/mixed email whose text/plain part is blank.
+	// Parser must extract the attachment cleanly and keep BodyText empty instead of dumping raw MIME/base64.
+	raw := strings.Join([]string{
+		"From: zhanhua feng <fengzhanhua@ieslab.cn>",
+		"To: libo@ieslab.cn",
+		"Subject: 2026年工作考核-4季度-平台组",
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/mixed; boundary="----------GIPs3wISQVeEqy0xUdvU64IY"`,
+		"",
+		"This is a multi-part message in MIME format.",
+		"------------GIPs3wISQVeEqy0xUdvU64IY",
+		"Content-Type: text/plain; charset=UTF-8; format=flowed",
+		"Content-Transfer-Encoding: 7bit",
+		"",
+		"",
+		"------------GIPs3wISQVeEqy0xUdvU64IY",
+		`Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet; name="report.xlsx"`,
+		`Content-Disposition: attachment; filename="report.xlsx"`,
+		"Content-Transfer-Encoding: base64",
+		"",
+		"UEsDBBQABgAIAAAAIQB0NlqmegEAAIQFAA==",
+		"------------GIPs3wISQVeEqy0xUdvU64IY--",
+		"",
+	}, "\r\n")
+
+	detail, err := ParseRawMessage([]byte(raw), t.TempDir(), "acc-1", "folder-1", 101)
+	if err != nil {
+		t.Fatalf("ParseRawMessage failed: %v", err)
+	}
+	if len(detail.Attachments) != 1 || !detail.HasAttachments {
+		t.Fatalf("expected 1 attachment, got len=%d has=%v", len(detail.Attachments), detail.HasAttachments)
+	}
+	if strings.Contains(detail.BodyText, "MIME format") || strings.Contains(detail.BodyText, "UEsDBB") {
+		t.Fatalf("raw MIME leaked into BodyText: %q", detail.BodyText)
+	}
+	if strings.TrimSpace(detail.BodyText) != "" {
+		t.Fatalf("expected blank BodyText, got %q", detail.BodyText)
+	}
+	if detail.Snippet != "（包含附件）" {
+		t.Fatalf("expected attachment snippet, got %q", detail.Snippet)
+	}
+}
