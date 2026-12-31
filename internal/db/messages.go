@@ -120,6 +120,34 @@ func (s *Store) ListFolderUIDs(accountID, folderID string) (map[uint32]struct{},
 	return uids, nil
 }
 
+// ListFolderMessageIDHeaders returns a map of normalized RFC 5322 Message-ID headers to local UIDs
+// across all shards for a folder, enabling seamless deduplication when migrating a folder from IMAP to Graph.
+func (s *Store) ListFolderMessageIDHeaders(accountID, folderID string) (map[string]uint32, error) {
+	_, handles, _, err := s.allShardHandles(accountID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]uint32)
+	for _, sdb := range handles {
+		rows, err := sdb.Query(`SELECT message_id_header, uid FROM messages WHERE folder_id = ? AND message_id_header != ''`, folderID)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var mid string
+			var uid uint32
+			if err := rows.Scan(&mid, &uid); err == nil {
+				key := strings.ToLower(strings.TrimSpace(mid))
+				if key != "" {
+					out[key] = uid
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
 func (s *Store) UpsertMessage(m *MessageDetail) error {
 	// 1. Check if (folder_id, uid) already exists in any existing shard (newest first)
 	_, existingShards, _, err := s.allShardHandles(m.AccountID)

@@ -235,3 +235,129 @@ func TestGraphMailSyncFlagsMoveDeleteAndSend(t *testing.T) {
 		t.Fatalf("expected 1 Graph sendMail hit, got %d", sendHits.Load())
 	}
 }
+
+func TestGraphMailSeamlessUpgradeFromExistingIMAPFolderWithoutDuplicates(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(dir)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	acc := &db.Account{
+		ID:           "acc-migrate-1",
+		Provider:     "outlook",
+		DisplayName:  "Avia Turnard",
+		Email:        "dortema3423@outlook.com",
+		Username:     "dortema3423@outlook.com",
+		AuthMethod:   "oauth2",
+		IMAPHost:     "outlook.office365.com",
+		IMAPPort:     993,
+		IMAPSecurity: "tls",
+		SMTPHost:     "smtp.office365.com",
+		SMTPPort:     587,
+		SMTPSecurity: "starttls",
+		SyncEnabled:  true,
+	}
+	if err := store.CreateAccount(acc); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	// Pre-seed an existing IMAP INBOX folder with 1 already-synced email
+	imapInbox, err := store.UpsertFolder(&db.Folder{
+		ID:          "folder-imap-inbox",
+		AccountID:   acc.ID,
+		RemoteName:  "INBOX",
+		DisplayName: "收件箱",
+		Role:        "inbox",
+		SortOrder:   10,
+	})
+	if err != nil {
+		t.Fatalf("upsert imap inbox: %v", err)
+	}
+	if err := store.UpsertMessage(&db.MessageDetail{
+		MessageSummary: db.MessageSummary{
+			ID: "msg-existing-1", AccountID: acc.ID, FolderID: imapInbox.ID, UID: 42,
+			Subject: "Old IMAP Mail", FromEmail: "old@example.com", IsSeen: true,
+		},
+		MessageIDHeader: "<old-imap-msg@example.com>",
+	}); err != nil {
+		t.Fatalf("upsert existing imap msg: %v", err)
+	}
+
+	newRawEML := "From: News <news@example.com>\r\n" +
+		"To: Avia <dortema3423@outlook.com>\r\n" +
+		"Subject: Brand New Graph Mail\r\n" +
+		"Date: Thu, 31 Dec 2026 13:00:00 +0000\r\n" +
+		"Message-ID: <new-graph-msg@example.com>\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
+		"Arrived after migrating to Graph!"
+
+	var fetchedOldMIME, fetchedNewMIME atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/mailFolders":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"value": []map[string]any{
+					{"id": "graph-inbox-id", "displayName": "Inbox", "totalItemCount": 2, "unreadItemCount": 1},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/mailFolders/inbox":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "graph-inbox-id"})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1.0/me/mailFolders/") && !strings.HasSuffix(r.URL.Path, "/messages"):
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/mailFolders/graph-inbox-id/messages":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"value": []map[string]any{
+					{"id": "GMsgNew", "internetMessageId": "<new-graph-msg@example.com>", "isRead": false},
+					{"id": "GMsgOld", "internetMessageId": "<OLD-IMAP-MSG@example.com>", "isRead": true},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/messages/GMsgOld/$value":
+			fetchedOldMIME.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/messages/GMsgNew/$value":
+			fetchedNewMIME.Add(1)
+			_, _ = w.Write([]byte(newRawEML))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	svc := &ClientService{
+		Store:                 store,
+		Vault:                 crypto.NewVault("test-secret"),
+		ContactsHTTPClient:    srv.Client(),
+		MicrosoftGraphBaseURL: srv.URL,
+		GraphTokenOverride:    "test-graph-token",
+	}
+
+	n, err := svc.SyncAccountViaGraph(context.Background(), acc, nil)
+	if err != nil {
+		t.Fatalf("SyncAccountViaGraph upgrade: %v", err)
+	}
+	if n != 1 || fetchedOldMIME.Load() != 0 || fetchedNewMIME.Load() != 1 {
+		t.Fatalf("expected only 1 new message fetched and 0 old re-fetched; got n=%d old=%d new=%d",
+			n, fetchedOldMIME.Load(), fetchedNewMIME.Load())
+	}
+
+	// Verify ZERO duplicate folders: still exactly 1 folder, same ID, upgraded remote_name
+	folders, err := store.ListFolders(acc.ID)
+	if err != nil || len(folders) != 1 || folders[0].ID != imapInbox.ID || folders[0].RemoteName != "graph:graph-inbox-id" {
+		t.Fatalf("expected 1 upgraded folder with id=%s, got %+v err=%v", imapInbox.ID, folders, err)
+	}
+
+	// Verify ZERO duplicate messages: total = 2 (1 existing IMAP + 1 new Graph)
+	msgs, total, err := store.ListMessages(db.MessageQuery{AccountID: acc.ID, FolderID: imapInbox.ID, Limit: 10})
+	if err != nil || total != 2 || len(msgs) != 2 {
+		t.Fatalf("expected 2 total messages, got total=%d len=%d err=%v", total, len(msgs), err)
+	}
+
+	// Verify old IMAP UID 42 is now mapped to GMsgOld for remote Graph operations
+	gid, err := store.GetGraphMessageID(acc.ID, imapInbox.ID, 42)
+	if err != nil || gid != "GMsgOld" {
+		t.Fatalf("expected UID 42 mapped to GMsgOld, got %q err=%v", gid, err)
+	}
+}

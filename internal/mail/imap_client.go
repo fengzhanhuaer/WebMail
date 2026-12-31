@@ -358,24 +358,22 @@ func (s *ClientService) SyncAccount(ctx context.Context, acc *db.Account, onProg
 
 	c, err := s.ConnectIMAP(ctx, acc)
 	if err != nil {
-		// Automatic Microsoft Graph Mail API fallback for Outlook OAuth2 accounts when Exchange IMAP4
-		// rejects session binding ("NO User is authenticated but not connected.") and no IMAP folders exist yet.
+		// Automatic Microsoft Graph Mail API fallback for ANY Outlook OAuth2 account when Exchange IMAP4
+		// rejects session binding ("NO User is authenticated but not connected.") after retries.
+		// Existing IMAP folders & messages are seamlessly upgraded in-place without duplicates.
 		if acc.Provider == "outlook" && acc.AuthMethod == "oauth2" && isTransientOutlookIMAPAuthErr(err) {
-			existingFolders, _ := s.Store.ListFolders(acc.ID)
-			if len(existingFolders) == 0 {
-				applog.Warn("sync", fmt.Sprintf("Outlook IMAP 被微软后端拒绝 (%s)，自动切换 Microsoft Graph Mail API 同步", acc.Email), err.Error())
-				n, graphErr := s.SyncAccountViaGraph(ctx, acc, onProgress)
-				if graphErr == nil {
-					applog.Info("sync", fmt.Sprintf("已自动通过 Microsoft Graph Mail API 完成 %s 同步（拉取 %d 封）", acc.Email, n))
-					return n, nil
-				}
-				if IsRateLimitError(graphErr) {
-					return n, graphErr
-				}
-				fallbackErr := fmt.Errorf("微软 IMAP 被拒且尚未授予 Graph 邮件权限：请点击此账号「重新授权」授予 Mail.ReadWrite / Mail.Send 权限，即可自动绕过微软 IMAP 限制（详情: %v）", graphErr)
-				_ = s.Store.UpdateAccountSyncStatus(acc.ID, nil, fallbackErr.Error())
-				return 0, fallbackErr
+			applog.Warn("sync", fmt.Sprintf("Outlook IMAP 被微软后端拒绝 (%s)，自动切换 Microsoft Graph Mail API 同步", acc.Email), err.Error())
+			n, graphErr := s.SyncAccountViaGraph(ctx, acc, onProgress)
+			if graphErr == nil {
+				applog.Info("sync", fmt.Sprintf("已自动通过 Microsoft Graph Mail API 完成 %s 同步（拉取 %d 封）", acc.Email, n))
+				return n, nil
 			}
+			if IsRateLimitError(graphErr) {
+				return n, graphErr
+			}
+			fallbackErr := fmt.Errorf("微软 IMAP 被拒且尚未授予 Graph 邮件权限：请点击此账号「重新授权」授予 Mail.ReadWrite / Mail.Send 权限，即可自动绕过微软 IMAP 限制（详情: %v）", graphErr)
+			_ = s.Store.UpdateAccountSyncStatus(acc.ID, nil, fallbackErr.Error())
+			return 0, fallbackErr
 		}
 		_ = s.Store.UpdateAccountSyncStatus(acc.ID, nil, err.Error())
 		return 0, err

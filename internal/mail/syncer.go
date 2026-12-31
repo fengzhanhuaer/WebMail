@@ -36,6 +36,7 @@ type Syncer struct {
 	inFlight       map[string]bool
 	cooldownUntil  map[string]time.Time
 	warmupPending  map[string]bool
+	outlookSem     chan struct{} // Serialize Outlook syncs (1 at a time) to prevent Microsoft IMAP proxy bursts
 
 	subMu       sync.RWMutex
 	subscribers map[chan Event]struct{}
@@ -53,6 +54,7 @@ func NewSyncer(client *ClientService, defaultInterval time.Duration) *Syncer {
 		inFlight:        make(map[string]bool),
 		cooldownUntil:   make(map[string]time.Time),
 		warmupPending:   make(map[string]bool),
+		outlookSem:      make(chan struct{}, 1),
 		subscribers:     make(map[chan Event]struct{}),
 		stopCh:          make(chan struct{}),
 	}
@@ -241,6 +243,17 @@ func (sy *Syncer) TriggerAccountSync(accountID string) bool {
 		acc, err := sy.Client.Store.GetAccount(accountID)
 		if err != nil || acc == nil {
 			return
+		}
+
+		// Serialize Outlook accounts strictly 1-at-a-time so multiple Outlook mailboxes on the same
+		// server IP never open concurrent sessions to outlook.office365.com:993 simultaneously.
+		if acc.Provider == "outlook" && sy.outlookSem != nil {
+			select {
+			case sy.outlookSem <- struct{}{}:
+				defer func() { <-sy.outlookSem }()
+			case <-sy.stopCh:
+				return
+			}
 		}
 
 		sy.Broadcast(Event{Type: "sync_start", AccountID: acc.ID})

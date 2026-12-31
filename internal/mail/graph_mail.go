@@ -275,11 +275,12 @@ func allocGraphUID(graphID string, byUID map[uint32]string, existingUIDs map[uin
 }
 
 type graphMessageMeta struct {
-	ID               string `json:"id"`
-	IsRead           bool   `json:"isRead"`
-	IsDraft          bool   `json:"isDraft"`
-	ReceivedDateTime string `json:"receivedDateTime"`
-	Flag             struct {
+	ID                string `json:"id"`
+	InternetMessageID string `json:"internetMessageId"`
+	IsRead            bool   `json:"isRead"`
+	IsDraft           bool   `json:"isDraft"`
+	ReceivedDateTime  string `json:"receivedDateTime"`
+	Flag              struct {
 		FlagStatus string `json:"flagStatus"`
 	} `json:"flag"`
 }
@@ -307,6 +308,8 @@ func (s *ClientService) SyncAccountViaGraph(ctx context.Context, acc *db.Account
 	}
 
 	wellKnownMap := s.resolveGraphWellKnownFolders(ctx, token)
+	existingFolders, _ := s.Store.ListFolders(acc.ID)
+	claimedFolderIDs := make(map[string]struct{})
 
 	type folderPair struct {
 		local *db.Folder
@@ -315,10 +318,47 @@ func (s *ClientService) SyncAccountViaGraph(ctx context.Context, acc *db.Account
 	var pairs []folderPair
 	for _, gf := range graphFolders {
 		role, displayName, sortOrder := classifyGraphFolder(gf, wellKnownMap[gf.ID])
+		graphRemote := graphFolderPrefix + gf.ID
+
+		// Seamlessly upgrade an existing IMAP folder in-place (by standard role or display name)
+		// so switching an Outlook account from IMAP to Graph creates ZERO duplicate folders.
+		var matchedExisting *db.Folder
+		for _, ef := range existingFolders {
+			if ef.RemoteName == graphRemote {
+				matchedExisting = ef
+				break
+			}
+		}
+		if matchedExisting == nil {
+			for _, ef := range existingFolders {
+				if strings.HasPrefix(ef.RemoteName, graphFolderPrefix) {
+					continue
+				}
+				if _, used := claimedFolderIDs[ef.ID]; used {
+					continue
+				}
+				if (role != "custom" && ef.Role == role) ||
+					strings.EqualFold(strings.TrimSpace(ef.DisplayName), strings.TrimSpace(displayName)) ||
+					strings.EqualFold(strings.TrimSpace(ef.DisplayName), strings.TrimSpace(gf.DisplayName)) ||
+					strings.EqualFold(strings.TrimSpace(ef.RemoteName), strings.TrimSpace(gf.DisplayName)) {
+					matchedExisting = ef
+					break
+				}
+			}
+			if matchedExisting != nil {
+				if err := s.Store.UpdateFolderRemoteName(acc.ID, matchedExisting.ID, graphRemote); err == nil {
+					matchedExisting.RemoteName = graphRemote
+				}
+			}
+		}
+		if matchedExisting != nil {
+			claimedFolderIDs[matchedExisting.ID] = struct{}{}
+		}
+
 		f, err := s.Store.UpsertFolder(&db.Folder{
 			ID:          uuid.NewString(),
 			AccountID:   acc.ID,
-			RemoteName:  graphFolderPrefix + gf.ID,
+			RemoteName:  graphRemote,
 			DisplayName: displayName,
 			Role:        role,
 			Delimiter:   "/",
@@ -392,9 +432,10 @@ func (s *ClientService) syncGraphFolder(
 	if err != nil {
 		return 0, err
 	}
+	byMsgIDHeader, _ := s.Store.ListFolderMessageIDHeaders(acc.ID, folder.ID)
 
 	nextURL := fmt.Sprintf(
-		"%s/v1.0/me/mailFolders/%s/messages?$select=id,isRead,isDraft,flag,receivedDateTime&$orderby=receivedDateTime%%20desc&$top=%d",
+		"%s/v1.0/me/mailFolders/%s/messages?$select=id,internetMessageId,isRead,isDraft,flag,receivedDateTime&$orderby=receivedDateTime%%20desc&$top=%d",
 		s.graphBaseURL(), url.PathEscape(gf.ID), graphMailPageSize,
 	)
 
@@ -439,6 +480,17 @@ func (s *ClientService) syncGraphFolder(
 			}
 			if _, exists := byGraphID[gm.ID]; exists {
 				continue
+			}
+
+			// If this folder was migrated from IMAP, link already-downloaded emails by RFC 5322 Message-ID
+			// without re-downloading MIME or inserting duplicate rows.
+			if midKey := strings.ToLower(strings.TrimSpace(gm.InternetMessageID)); midKey != "" {
+				if existingUID, ok := byMsgIDHeader[midKey]; ok {
+					_ = s.Store.UpsertGraphMessageMapping(acc.ID, folder.ID, existingUID, gm.ID)
+					byGraphID[gm.ID] = existingUID
+					byUID[existingUID] = gm.ID
+					continue
+				}
 			}
 
 			// Download exact raw RFC 822 MIME message via /$value

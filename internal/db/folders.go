@@ -187,6 +187,17 @@ func (s *Store) UpdateFolderSyncState(accountID, folderID string, uidValidity, l
 	return err
 }
 
+// UpdateFolderRemoteName updates a folder's remote_name in-place (used when seamlessly upgrading
+// an existing IMAP Outlook folder to Microsoft Graph Mail API without duplicating folders/messages).
+func (s *Store) UpdateFolderRemoteName(accountID, folderID, remoteName string) error {
+	p, err := s.getAccountPool(accountID)
+	if err != nil {
+		return err
+	}
+	_, err = p.metaDB.Exec(`UPDATE folders SET remote_name = ? WHERE id = ?`, remoteName, folderID)
+	return err
+}
+
 // RefreshFolderCounts aggregates message totals/unread across all mail_XXXX.db shards for an account.
 func (s *Store) RefreshFolderCounts(accountID, folderID string) error {
 	p, handles, _, err := s.allShardHandles(accountID)
