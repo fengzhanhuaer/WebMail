@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emersion/go-message"
 	"github.com/emersion/go-message/charset"
@@ -79,9 +80,10 @@ func init() {
 }
 
 var (
-	reStyleScript = regexp.MustCompile(`(?is)<(script|style|head)[^>]*>.*?</(script|style|head)>`)
-	reHTMLTags    = regexp.MustCompile(`(?s)<[^>]*>`)
-	reMultiSpace  = regexp.MustCompile(`\s+`)
+	reStyleScript  = regexp.MustCompile(`(?is)<(script|style|head)[^>]*>.*?</(script|style|head)>`)
+	reHTMLTags     = regexp.MustCompile(`(?s)<[^>]*>`)
+	reMultiSpace   = regexp.MustCompile(`\s+`)
+	reHTMLCharset  = regexp.MustCompile(`(?i)<meta[^>]+charset\s*=\s*["']?\s*([a-zA-Z0-9._-]+)`)
 )
 
 // ParseRawMessage parses an RFC 5322 email into a db.MessageDetail and stores attachments
@@ -109,8 +111,14 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 	}
 
 	h := mr.Header
-	subject, _ := h.Subject()
-	subject = strings.TrimSpace(db.DecodeRFC2047(subject))
+	rawSubject := h.Get("Subject")
+	var subject string
+	if rawSubject != "" {
+		subject = strings.TrimSpace(db.DecodeRFC2047(rawSubject))
+	} else {
+		subject, _ = h.Subject()
+		subject = strings.TrimSpace(db.DecodeRFC2047(subject))
+	}
 	if subject == "" {
 		subject = "(无主题)"
 	}
@@ -165,13 +173,13 @@ func ParseRawMessage(raw []byte, accountAttDir, accountID, folderID string, uid 
 
 		switch ph := p.Header.(type) {
 		case *mail.InlineHeader:
-			ct, _, _ := ph.ContentType()
+			ct, params, _ := ph.ContentType()
 			ct = strings.ToLower(ct)
 			b, _ := io.ReadAll(io.LimitReader(p.Body, 16*1024*1024))
 			if strings.HasPrefix(ct, "text/html") {
-				bodyHTMLBuilder.Write(b)
+				bodyHTMLBuilder.WriteString(decodeInlineBodyBytes(b, params["charset"], true))
 			} else if strings.HasPrefix(ct, "text/plain") || ct == "" {
-				bodyTextBuilder.Write(b)
+				bodyTextBuilder.WriteString(decodeInlineBodyBytes(b, params["charset"], false))
 			} else {
 				// Inline image or embedded binary (cid:)
 				cid := strings.Trim(strings.TrimSpace(ph.Get("Content-ID")), "<>")
@@ -273,13 +281,13 @@ func parseAddrList(h mail.Header, key string) []db.Address {
 		return out
 	}
 
-	// Fallback for non-RFC-strict headers such as "=?UTF-8?B?...?=<user@domain>" (missing space before '<')
-	// or unquoted parentheses in decoded display names.
+	// Fallback for non-RFC-strict headers such as "=?UTF-8?B?...?=<user@domain>" (missing space before '<'),
+	// raw unencoded 8-bit GBK/GB18030 display names, or unquoted parentheses in decoded display names.
 	raw := strings.TrimSpace(h.Get(key))
 	if raw == "" {
 		return []db.Address{}
 	}
-	normalized := strings.ReplaceAll(raw, "?=<", "?= <")
+	normalized := db.EnsureUTF8(strings.ReplaceAll(raw, "?=<", "?= <"))
 	if parsed, pErr := netmail.ParseAddressList(normalized); pErr == nil && len(parsed) > 0 {
 		out := make([]db.Address, 0, len(parsed))
 		for _, a := range parsed {
@@ -404,15 +412,36 @@ func makeSnippet(bodyText, bodyHTML string) string {
 	return src
 }
 
-func extractRawBodyFallback(raw []byte) string {
-	var body string
-	if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx >= 0 {
-		body = strings.TrimSpace(string(raw[idx+4:]))
-	} else if idx := bytes.Index(raw, []byte("\n\n")); idx >= 0 {
-		body = strings.TrimSpace(string(raw[idx+2:]))
-	} else {
-		body = strings.TrimSpace(string(raw))
+func decodeInlineBodyBytes(b []byte, declaredCharset string, isHTML bool) string {
+	if len(b) == 0 {
+		return ""
 	}
+	if utf8.Valid(b) {
+		return string(b)
+	}
+	cs := strings.TrimSpace(declaredCharset)
+	if isHTML && (cs == "" || strings.EqualFold(cs, "utf-8") || strings.EqualFold(cs, "us-ascii")) {
+		sample := b
+		if len(sample) > 4096 {
+			sample = sample[:4096]
+		}
+		if m := reHTMLCharset.FindSubmatch(sample); len(m) >= 2 {
+			cs = string(m[1])
+		}
+	}
+	return db.DecodeBytesToUTF8(b, cs)
+}
+
+func extractRawBodyFallback(raw []byte) string {
+	var bodyBytes []byte
+	if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx >= 0 {
+		bodyBytes = bytes.TrimSpace(raw[idx+4:])
+	} else if idx := bytes.Index(raw, []byte("\n\n")); idx >= 0 {
+		bodyBytes = bytes.TrimSpace(raw[idx+2:])
+	} else {
+		bodyBytes = bytes.TrimSpace(raw)
+	}
+	body := db.DecodeBytesToUTF8(bodyBytes, "")
 	if looksLikeRawMultipartMIME(body) {
 		return ""
 	}

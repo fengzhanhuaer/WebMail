@@ -536,6 +536,7 @@ func queryMessagesInShard(
 		_ = json.Unmarshal([]byte(toJSON), &item.To)
 		item.Subject = DecodeRFC2047(item.Subject)
 		item.FromName = DecodeRFC2047(item.FromName)
+		item.Snippet = EnsureUTF8(item.Snippet)
 		decodeAddressNames(item.To)
 		item.IsSeen = seen != 0
 		item.IsFlagged = flagged != 0
@@ -609,6 +610,9 @@ func getMessageFromShardDB(sdb *sql.DB, acc *Account, id string) (*MessageDetail
 	_ = json.Unmarshal([]byte(bccJSON), &d.Bcc)
 	d.Subject = DecodeRFC2047(d.Subject)
 	d.FromName = DecodeRFC2047(d.FromName)
+	d.Snippet = EnsureUTF8(d.Snippet)
+	d.BodyText = EnsureUTF8(d.BodyText)
+	d.BodyHTML = EnsureUTF8(d.BodyHTML)
 	decodeAddressNames(d.To)
 	decodeAddressNames(d.Cc)
 	decodeAddressNames(d.Bcc)

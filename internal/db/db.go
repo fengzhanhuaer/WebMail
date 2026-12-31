@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
@@ -339,7 +340,47 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 		return err
 	}
 	repairRawMultipartDumps(sdb)
+	repairNonUTF8Messages(sdb)
 	return nil
+}
+
+// repairNonUTF8Messages decodes previously stored legacy emails that contained raw 8-bit GBK/GB18030
+// bytes in Subject/From/Snippet/Body so both list views and FTS search work cleanly without re-downloading.
+func repairNonUTF8Messages(sdb *sql.DB) {
+	rows, err := sdb.Query(`SELECT id, subject, from_name, snippet FROM messages`)
+	if err != nil {
+		return
+	}
+	var dirtyIDs []string
+	for rows.Next() {
+		var id, subj, fromName, snip string
+		if err := rows.Scan(&id, &subj, &fromName, &snip); err == nil {
+			if !utf8.ValidString(subj) || !utf8.ValidString(fromName) || !utf8.ValidString(snip) {
+				dirtyIDs = append(dirtyIDs, id)
+			}
+		}
+	}
+	_ = rows.Close()
+	for _, id := range dirtyIDs {
+		var subj, fromName, fromEmail, toJSON, snip, bodyText, bodyHTML string
+		if err := sdb.QueryRow(`SELECT subject, from_name, from_email, to_json, snippet, body_text, body_html FROM messages WHERE id = ?`, id).
+			Scan(&subj, &fromName, &fromEmail, &toJSON, &snip, &bodyText, &bodyHTML); err != nil {
+			continue
+		}
+		fixedSubj := DecodeRFC2047(subj)
+		fixedFrom := DecodeRFC2047(fromName)
+		fixedSnip := EnsureUTF8(snip)
+		fixedText := EnsureUTF8(bodyText)
+		fixedHTML := EnsureUTF8(bodyHTML)
+		_, _ = sdb.Exec(`
+			UPDATE messages SET subject = ?, from_name = ?, snippet = ?, body_text = ?, body_html = ?
+			WHERE id = ?`,
+			fixedSubj, fixedFrom, fixedSnip, fixedText, fixedHTML, id,
+		)
+		fromText := strings.TrimSpace(fixedFrom + " " + fromEmail)
+		_, _ = sdb.Exec(`UPDATE messages_fts SET subject = ?, from_text = ?, body_text = ? WHERE message_id = ?`,
+			fixedSubj, fromText, fixedText, id)
+	}
 }
 
 // repairRawMultipartDumps cleans up previously stored attachment-only multipart emails where

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
@@ -34,12 +35,12 @@ type encodedChunk struct {
 //   - common CJK and legacy charsets (GB18030/GBK/GB2312/Big5/Shift_JIS/EUC-KR/Latin1)
 func DecodeRFC2047(s string) string {
 	if !strings.Contains(s, "=?") {
-		return s
+		return EnsureUTF8(s)
 	}
 
 	matches := reRFC2047Word.FindAllStringSubmatchIndex(s, -1)
 	if len(matches) == 0 {
-		return s
+		return EnsureUTF8(s)
 	}
 
 	chunks := make([]encodedChunk, 0, len(matches))
@@ -70,7 +71,7 @@ func DecodeRFC2047(s string) string {
 		})
 	}
 	if len(chunks) == 0 {
-		return s
+		return EnsureUTF8(s)
 	}
 
 	var out strings.Builder
@@ -78,7 +79,7 @@ func DecodeRFC2047(s string) string {
 	for i := 0; i < len(chunks); {
 		ch := chunks[i]
 		if ch.start > pos {
-			out.WriteString(s[pos:ch.start])
+			out.WriteString(EnsureUTF8(s[pos:ch.start]))
 		}
 
 		// Merge consecutive encoded-words separated only by whitespace when they share the same charset.
@@ -111,9 +112,67 @@ func DecodeRFC2047(s string) string {
 		i = j
 	}
 	if pos < len(s) {
-		out.WriteString(s[pos:])
+		out.WriteString(EnsureUTF8(s[pos:]))
 	}
-	return out.String()
+	return EnsureUTF8(out.String())
+}
+
+// EnsureUTF8 guarantees a valid UTF-8 string. If s already contains valid UTF-8, it returns s
+// immediately with zero allocations. Otherwise (e.g. raw unencoded 8-bit GBK/GB18030 headers or
+// charset-less bodies from legacy QQ/Tencent/163 emails), it auto-detects and decodes to UTF-8.
+func EnsureUTF8(s string) string {
+	if s == "" || utf8.ValidString(s) {
+		return s
+	}
+	return DecodeBytesToUTF8([]byte(s), "")
+}
+
+// DecodeBytesToUTF8 decodes raw bytes into valid UTF-8 using declaredCharset if recognized,
+// falling back to GB18030 (superset of GBK/GB2312) and other CJK/legacy encodings when the bytes
+// are not valid UTF-8.
+func DecodeBytesToUTF8(data []byte, declaredCharset string) string {
+	if len(data) == 0 {
+		return ""
+	}
+	if enc := lookupCharsetEncoding(declaredCharset); enc != nil {
+		if decoded, err := io.ReadAll(enc.NewDecoder().Reader(bytes.NewReader(data))); err == nil && utf8.Valid(decoded) {
+			return string(decoded)
+		}
+	}
+	if utf8.Valid(data) {
+		return string(data)
+	}
+
+	// Prefer GB18030 first since legacy Chinese emails (QQ Mail / Tencent / 163) overwhelmingly
+	// emit raw 8-bit GBK/GB18030 bytes without RFC 2047 encoding or Content-Type charset.
+	candidates := []encoding.Encoding{
+		simplifiedchinese.GB18030,
+		traditionalchinese.Big5,
+		japanese.ShiftJIS,
+		korean.EUCKR,
+		charmap.Windows1252,
+	}
+	best := ""
+	bestInvalid := -1
+	for _, enc := range candidates {
+		decoded, err := io.ReadAll(enc.NewDecoder().Reader(bytes.NewReader(data)))
+		if err != nil {
+			continue
+		}
+		str := string(decoded)
+		bad := strings.Count(str, "\uFFFD")
+		if bad == 0 {
+			return str
+		}
+		if bestInvalid == -1 || bad < bestInvalid {
+			best = str
+			bestInvalid = bad
+		}
+	}
+	if best != "" {
+		return best
+	}
+	return strings.ToValidUTF8(string(data), "\uFFFD")
 }
 
 func decodeRFC2047Base64(payload string) ([]byte, bool) {
@@ -150,25 +209,17 @@ func decodeRFC2047Q(payload string) ([]byte, bool) {
 }
 
 func decodeCharsetBytes(charsetName string, data []byte) string {
-	enc := lookupCharsetEncoding(charsetName)
-	if enc == nil {
-		return string(data)
-	}
-	decoded, err := io.ReadAll(enc.NewDecoder().Reader(bytes.NewReader(data)))
-	if err != nil {
-		return string(data)
-	}
-	return string(decoded)
+	return DecodeBytesToUTF8(data, charsetName)
 }
 
 func lookupCharsetEncoding(name string) encoding.Encoding {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "utf-8", "utf8", "utf_8", "us-ascii", "ascii", "ansi_x3.4-1968":
 		return nil
-	case "gb18030", "gb2312", "gb2312-80", "gb_2312", "gb_2312-80", "csgb2312", "csiso58gb231280", "iso-ir-58", "cp936", "ms936", "chinese":
+	case "gb18030", "gb2312", "gb2312-80", "gb_2312", "gb_2312-80", "x-gb2312", "gb2312_charset", "csgb2312", "csiso58gb231280", "iso-ir-58", "cp936", "ms936", "windows-936", "ibm936", "chinese", "gb":
 		return simplifiedchinese.GB18030
-	case "gbk", "x-gbk":
-		return simplifiedchinese.GBK
+	case "gbk", "x-gbk", "gbk2312":
+		return simplifiedchinese.GB18030
 	case "hz-gb-2312":
 		return simplifiedchinese.HZGB2312
 	case "big5", "big5-hkscs":
