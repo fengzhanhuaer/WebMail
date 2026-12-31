@@ -97,7 +97,7 @@ jobs:
           go-version: "1.24"
           cache: true
 
-      - name: Cross-compile linux/amd64 and linux/arm64 binaries
+      - name: Compile linux/amd64 binary
         env:
           VERSION: ${{ needs.test.outputs.version }}
           COMMIT: ${{ needs.test.outputs.commit }}
@@ -106,8 +106,7 @@ jobs:
           mkdir -p release
           LDFLAGS="-s -w -X webmail/internal/version.Version=${VERSION} -X webmail/internal/version.Commit=${COMMIT} -X webmail/internal/version.BuildTime=${BUILD_TIME}"
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o release/webmail-linux-amd64 ./cmd/webmail
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o release/webmail-linux-arm64 ./cmd/webmail
-          (cd release && sha256sum webmail-linux-amd64 webmail-linux-arm64 > checksums.txt)
+          (cd release && sha256sum webmail-linux-amd64 > checksums.txt)
           NOTES="$(git log -1 --pretty=%B | head -n 5)"
           jq -n \
             --arg version "${VERSION}" \
@@ -166,12 +165,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up QEMU
-        if: github.event_name != 'pull_request'
-        uses: docker/setup-qemu-action@v3
+      - name: Pre-pull BuildKit image with retry
+        run: |
+          for i in 1 2 3 4; do
+            docker pull moby/buildkit:buildx-stable-1 && exit 0
+            echo "docker pull moby/buildkit failed (attempt $i), retrying in $((i * 5))s..." >&2
+            sleep $((i * 5))
+          done
+          exit 1
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: |
+            image=moby/buildkit:buildx-stable-1
 
       - name: Normalize image name to lowercase
         id: repo
@@ -227,13 +234,13 @@ jobs:
           docker rm -f webmail-ci
           rm -rf /tmp/webmail-ci-data
 
-      - name: Build and push multi-arch images (amd64 + arm64)
+      - name: Build and push linux/amd64 image
         if: github.event_name != 'pull_request'
         id: push
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
